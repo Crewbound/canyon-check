@@ -1,0 +1,100 @@
+{
+"features": [
+{
+"attributes": {
+"Label": "9000 S to LCC Park N' Ride",
+"Current_Travel_Time__min_": 6,
+"Free_Flow_Travel_Time__min_": 6,
+"LATEST_LOCAL_DATETIME": 1798827300000
+}
+},
+{
+"attributes": {
+"Label": "9000 S to Snowbird Entry 1",
+"Current_Travel_Time__min_": 15,
+"Free_Flow_Travel_Time__min_": 15,
+"LATEST_LOCAL_DATETIME": 1798827300000
+}
+},
+{
+"attributes": {
+"Label": "9000 S to Alta",
+"Current_Travel_Time__min_": 19,
+"Free_Flow_Travel_Time__min_": 18,
+"LATEST_LOCAL_DATETIME": 1798827300000
+}
+},
+{
+"attributes": {
+"Label": "9000 S to BCC Park N' Ride",
+"Current_Travel_Time__min_": 8,
+"Free_Flow_Travel_Time__min_": 8,
+"LATEST_LOCAL_DATETIME": 1798827300000
+}
+},
+{
+"attributes": {
+"Label": "9000 S to Silver Fork",
+"Current_Travel_Time__min_": 24,
+"Free_Flow_Travel_Time__min_": 24,
+"LATEST_LOCAL_DATETIME": 1798827300000
+}
+},
+{
+"attributes": {
+"Label": "6200 S to BCC Park N' Ride",
+"Current_Travel_Time__min_": 2,
+"Free_Flow_Travel_Time__min_": 2,
+"LATEST_LOCAL_DATETIME": 1798827300000
+}
+},
+{
+"attributes": {
+"Label": "6200 S to Silver Fork",
+"Current_Travel_Time__min_": 17,
+"Free_Flow_Travel_Time__min_": 17,
+"LATEST_LOCAL_DATETIME": 1798827300000
+}
+},
+{
+"attributes": {
+"Label": "9000 S to Brighton",
+"Current_Travel_Time__min_": 28,
+"Free_Flow_Travel_Time__min_": 27,
+"LATEST_LOCAL_DATETIME": 1798827300000
+}
+},
+{
+"attributes": {
+"Label": "6200 S to Brighton",
+"Current_Travel_Time__min_": 21,
+"Free_Flow_Travel_Time__min_": 21,
+"LATEST_LOCAL_DATETIME": 1798827300000
+}
+},
+{
+"attributes": {
+"Label": "6200 S to LCC Park N' Ride",
+"Current_Travel_Time__min_": 7,
+"Free_Flow_Travel_Time__min_": 6,
+"LATEST_LOCAL_DATETIME": 1798827300000
+}
+},
+{
+"attributes": {
+"Label": "6200 S to Snowbird Entry 1",
+"Current_Travel_Time__min_": 16,
+"Free_Flow_Travel_Time__min_": 15,
+"LATEST_LOCAL_DATETIME": 1798827300000
+}
+},
+{
+"attributes": {
+"Label": "6200 S to Alta",
+"Current_Travel_Time__min_": 20,
+"Free_Flow_Travel_Time__min_": 19,
+"LATEST_LOCAL_DATETIME": 1798827300000
+}
+}
+]
+}

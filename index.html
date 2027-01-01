@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Canyon Check">
+<title>Canyon Check</title>
+<style>
+:root{color-scheme:dark;--bg:#10181d;--card:#1a252c;--line:#2c3b44;--ink:#eef4f6;--dim:#a3b4bd;--go:#67d19a;--mid:#f0bd55;--stop:#ff8672;--accent:#7cc4ee}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,sans-serif;padding:env(safe-area-inset-top) 0 40px}
+main{max-width:620px;margin:auto;padding:16px}h1{font-size:20px;margin:0}h2{font-size:18px;margin:28px 0 10px}p{margin:0}
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px}.dim{color:var(--dim);font-size:14px}
+button,input,a.go{font:inherit;color:inherit}button{background:none;border:1px solid var(--line);border-radius:10px;min-height:44px;padding:0 14px;cursor:pointer}
+button:focus-visible,input:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}.seg button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#0c1a22;font-weight:650}
+.card{background:var(--card);border-radius:14px;padding:16px;margin-top:12px}.big{font-size:28px;line-height:1.15;font-weight:700;margin:2px 0 6px;text-wrap:balance}
+.row{display:flex;justify-content:space-between;gap:12px;align-items:baseline;padding:10px 0;border-top:1px solid var(--line)}.row:first-of-type{border-top:0}
+.row b{font-variant-numeric:tabular-nums}.bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden;margin:6px 0}.bar i{display:block;height:100%}
+.lot{padding:12px 0;border-top:1px solid var(--line)}.lot:first-child{border-top:0;padding-top:0}.lot .h{display:flex;justify-content:space-between;gap:10px;font-weight:650}
+a{color:var(--accent)}a.go{display:flex;align-items:center;justify-content:center;min-height:48px;margin-top:12px;border-radius:10px;background:var(--accent);color:#0c1a22;font-weight:650;text-decoration:none}
+.cams{display:grid;grid-template-columns:1fr 1fr;gap:8px}.cams figure{margin:0}.cams img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px;background:var(--line);display:block}.lotcam{margin:10px 0 0}.lotcam img,.map img{width:100%;height:auto;border-radius:8px;display:block;background:var(--line)}figcaption{font-size:13px;color:var(--dim);margin-top:4px}
+svg{width:100%;height:auto;display:block;margin-top:10px}svg text{fill:var(--dim);font-size:21px}.post{padding:12px 0;border-top:1px solid var(--line)}.post:first-child{border:0;padding-top:0}
+summary{min-height:44px;display:flex;align-items:center;cursor:pointer;color:var(--accent)}label{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:8px 0}input{width:80px;min-height:44px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:0 10px;text-align:right;font-size:16px}
+.warn{color:var(--mid)}[hidden]{display:none!important}
+</style></head><body><main>
+<div class="top"><div><h1>Canyon Check</h1><p class="dim" id="stamp">Loading…</p></div><button id="re">Refresh</button></div>
+<div class="seg" id="canyon"><button data-v="210">Little: Alta, Snowbird</button><button data-v="190">Big: Brighton, Solitude</button></div>
+<div class="seg" id="mode"><button data-v="now">Right now</button><button data-v="next">Tomorrow</button></div>
+<div id="out" aria-live="polite"></div>
+<details class="card" id="mine"><summary>My drive to each starting point</summary>
+<p class="dim">UDOT times both approaches from where they begin. Add your usual minutes to get there so the page can pick the faster way. Saved on this phone only.</p>
+<label>To I-215 at 6200 South <input id="a6" type="number" inputmode="numeric" min="0" max="120"></label>
+<label>To 9000 South, Sandy <input id="a9" type="number" inputmode="numeric" min="0" max="120"></label></details>
+</main><script>
+'use strict';
+const S='https://services.arcgis.com/pA2nEVnB6tquxgOW/arcgis/rest/services/';
+const C={210:{name:'Little Cottonwood',top:3700,end:{Alta:'Alta',Snowbird:'Snowbird Entry 1'},main:'Alta',
+  cams:[['W','Wasatch Blvd at Bengal','https://udottraffic.utah.gov/1_devices/aux16606.jpeg'],['W','SR-210 at Wasatch Blvd','https://udottraffic.utah.gov/1_devices/aux16608.jpeg'],['S','9400 S at 2300 E',182614],['S','SR-209 near the mouth',183755],['','Road at Alta',183003]]},
+ 190:{name:'Big Cottonwood',top:3000,end:{Brighton:'Brighton',Solitude:'Silver Fork'},main:'Brighton',
+  cams:[['W','Wasatch Blvd at the mouth',183495],['S','Wasatch Blvd at Bengal','https://udottraffic.utah.gov/1_devices/aux16606.jpeg'],['','Brighton circle',184038]]}};
+const CAM={Solitude:['k5Lg7GsnMRs','Moonbeam lot'],Brighton:['uZ24vqOWEkQ','Main lot, behind the lodge'],'Brighton lot':['4a-3iEM7bHk','']};
+const LOTMAP={Alta:'-111.645,40.584,-111.619,40.596',Snowbird:'-111.672,40.576,-111.646,40.588',Brighton:'-111.594,40.594,-111.574,40.604',Solitude:'-111.602,40.614,-111.582,40.626'};
+const camId=k=>D.cams?.[k]||CAM[k][0];
+function lotCam(r){if(!CAM[r])return'';const id=camId(r),v=x=>'https://www.youtube.com/watch?v='+x;
+ return`<figure class="lotcam"><a href="${v(id)}" target="_blank" rel="noopener"><img loading="lazy" src="https://i.ytimg.com/vi/${id}/maxresdefault_live.jpg?t=${Math.floor(Date.now()/12e4)}" alt="Recent still from ${r}’s parking lot camera" onerror="this.closest('figure').querySelector('.cap').textContent='Still unavailable, tap for live video';this.remove()"></a><figcaption><a class="cap" href="${v(id)}" target="_blank" rel="noopener">${CAM[r][1]}: watch live</a>${r==='Brighton'?` · <a href="${v(camId('Brighton lot'))}" target="_blank" rel="noopener">second lot camera</a>`:''}</figcaption></figure>`}
+function lotMap(r){const sz=r==='Solitude'?'800,624':r==='Brighton'?'800,520':'800,480';
+ return`<details class="map"><summary>Lot layout from above</summary><img loading="lazy" src="https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/export?bbox=${LOTMAP[r]}&bboxSR=4326&imageSR=3857&size=${sz}&format=jpg&f=image" alt="Satellite view of the parking lots at ${r}"><p class="dim">Older summer satellite photo, not live. Imagery: Esri, Maxar, Earthstar Geographics.</p></details>`}
+const SITES={Alta:'https://www.alta.com/parking-and-road',Snowbird:'https://snowbird.wasatchparking.com',Brighton:'https://brightonresort.com/parking',Solitude:'https://www.solitudemountain.com/transportation'};
+const HOL=new Set(['2027-01-18','2027-02-15']);for(let d=18;d<=31;d++)HOL.add('2026-12-'+d);for(let d=1;d<=3;d++)HOL.add('2027-01-0'+d);
+// Reservation rules for 2026-27, from skiutah.com/parking on Jan 1, 2027. Check the resort before relying on them.
+function needsRes(r,day){const w=dow(day),we=w===0||w===5||w===6;
+ const inR=(a,b)=>day>=a&&day<=b;
+ if(r==='Alta')return inR('2026-12-11','2027-04-04')&&(we||HOL.has(day))?'8am to 1pm':'';
+ if(r==='Brighton')return day!=='2026-12-25'&&inR('2026-12-04','2027-04-30')&&(we||inR('2026-12-18','2027-01-03')||inR('2027-01-16','2027-01-19')||inR('2027-02-13','2027-02-16'))?'before noon':'';
+ if(r==='Solitude')return inR('2026-12-18','2027-03-28')&&(we||inR('2026-12-25','2027-01-03')||day==='2027-01-18'||day==='2027-02-15')?'7am to 11am':'';
+ return null}
+const $=i=>document.getElementById(i);
+const store={get(k,d){try{return localStorage.getItem(k)??d}catch{return d}},set(k,v){try{localStorage.setItem(k,v)}catch{}}};
+let canyon=store.get('canyon','210'),mode=store.get('mode',''),D=null;
+const fmtP=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Denver',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+function parts(ms){const p={};for(const x of fmtP.formatToParts(ms))p[x.type]=x.value;return{day:`${p.year}-${p.month}-${p.day}`,min:+p.hour*60+ +p.minute}}
+const dow=d=>new Date(d+'T12:00Z').getUTCDay();
+const addDay=d=>new Date(Date.parse(d+'T12:00Z')+864e5).toISOString().slice(0,10);
+const clock=m=>{m=Math.round(m);const h=Math.floor(m/60)%24;return`${h%12||12}:${String(m%60).padStart(2,'0')}${h<12?'am':'pm'}`};
+const ago=m=>m<100?`${m} min old`:m<2880?`${Math.round(m/60)} hours old`:`${Math.round(m/1440)} days old`;
+const busyDay=d=>dow(d)===0||dow(d)===6||HOL.has(d);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function q(path,p){const r=await fetch(S+path+'/query?'+new URLSearchParams({f:'json',returnGeometry:'false',...p}),{cache:'no-store'});const j=await r.json();if(!r.ok||j.error)throw Error('UDOT');return j.features.map(f=>f.attributes)}
+async function saved(){const m=location.hostname.match(/^(.+)\.github\.io$/),repo=location.pathname.split('/')[1];
+ const urls=[...(m&&repo?[`https://raw.githubusercontent.com/${m[1]}/${repo}/HEAD/data/data.json`]:[]),'data/data.json'];
+ for(const u of urls)try{const r=await fetch(u+'?'+Math.floor(Date.now()/3e5));if(r.ok)return await r.json()}catch{}
+ return{days:{},times:{},posts:[],fulls:[],marks:{},none:true}}
+async function load(){$('stamp').textContent='Checking UDOT…';
+ const[h,t,s]=await Promise.allSettled([q('CC_VolumeHistoric/FeatureServer/0',{where:'1=1',outFields:'FREEWAY_ID,TIME_ID,NET_VOLUME_ON_ROUTE',orderByFields:'TIME_ID DESC',resultRecordCount:'1000'}),
+  q('Roads_To_Recreation_Data_Public_View/FeatureServer/0',{where:"CANYON LIKE '%Cottonwood%' AND DIRECTION='Up'",outFields:'Label,Current_Travel_Time__min_,Free_Flow_Travel_Time__min_,LATEST_LOCAL_DATETIME'}),saved()]);
+ const d=s.value;d.live={};d.tt={};d.badCount=h.status!=='fulfilled';d.badTime=t.status!=='fulfilled';
+ for(const r of h.value||[]){if(r.TIME_ID==null||r.NET_VOLUME_ON_ROUTE==null)continue;const p=parts(r.TIME_ID);
+  (d.live[r.FREEWAY_ID]??=[]).push({...p,ms:r.TIME_ID,v:r.NET_VOLUME_ON_ROUTE});
+  if(p.min%15===0)((d.days[p.day]??={})[r.FREEWAY_ID]??={})[p.min]=r.NET_VOLUME_ON_ROUTE}
+ for(const k in d.live)d.live[k].sort((a,b)=>b.ms-a.ms);
+ for(const r of t.value||[])d.tt[r.Label]={now:r.Current_Travel_Time__min_,free:r.Free_Flow_Travel_Time__min_,ms:r.LATEST_LOCAL_DATETIME};
+ D=d;draw()}
+const mins=k=>{const v=store.get(k,'');return v===''?null:+v};
+const access=()=>({W:mins('a6'),S:mins('a9')});
+const label=(k,dest)=>`${k==='W'?'6200 S':'9000 S'} to ${dest}`;
+function maps(k){const dest=encodeURIComponent(C[canyon].main==='Alta'?'Alta Ski Area, Alta, UT':'Brighton Resort, Brighton, UT');
+ const via=encodeURIComponent(k==='W'?(canyon==='210'?'Wasatch Blvd & Bengal Blvd, Cottonwood Heights, UT':'6200 S & Wasatch Blvd, Holladay, UT'):'9400 S & 2300 E, Sandy, UT');
+ return`https://www.google.com/maps/dir/?api=1&destination=${dest}&waypoints=${via}&travelmode=driving`}
+function mark(r){const m=D.marks?.[r];return m?{cars:m.cars,n:m.n}:{cars:C[canyon].top,n:0}}
+const tone=p=>p>=90?['Likely full or close','stop']:p>=75?['Getting tight','mid']:p>=50?['Filling','mid']:['Plenty of room','go'];
+function rate(L){const a=L[0],b=L.find(x=>x.day===a.day&&a.ms-x.ms>=18e5);return b?(a.v-b.v)/((a.ms-b.ms)/6e4):0}
+function approaches(get){const a=access();return['W','S'].map(k=>{const t=get(k);return t?{k,name:k==='S'&&canyon==='190'?'9000 South, then Wasatch Blvd':k==='S'?'9400 South':'I-215 to Wasatch Blvd',...t,total:a[k]==null?null:a[k]+t.now}:null}).filter(Boolean)}
+function routeCard(R,when){if(!R.length)return`<div class="card"><p class="warn">${when}</p></div>`;
+ const open=R.filter(r=>r.now>=0).sort((a,b)=>a.total-b.total);if(!open.length)return`<div class="card"><p class="big" style="color:var(--stop)">UDOT shows the road closed</p></div>`;
+ const row=(r,txt)=>`<div class="row"><span>${r.name}<br><span class="dim">${r.now<0?'closed':r.free==null?'usual morning':r.now-r.free>0?`${r.now-r.free} min of delay`:'no delay'}</span></span><b>${r.now<0?'–':txt}</b></div>`;
+ if(open.some(r=>r.total==null))return`<div class="card"><p class="dim">${when.replace('Fastest way up','Drive times')}</p>${R.map(r=>row(r,`${Math.round(r.now)} min from ${r.k==='W'?'6200 S':'9000 S'}`)).join('')}<p class="warn">Add your minutes to each starting point below to see which way is faster for you.</p></div>`;
+ const b=open[0],o=open[1],diff=o?Math.round(o.total-b.total):0;
+ return`<div class="card"><p class="dim">${when}</p><p class="big">${o&&diff<2?'Either way, it’s a toss-up':o||R.length===2?'Take '+b.name:b.name}</p>
+ <p>${o&&diff>=2?`About ${diff} min faster than ${o.name}.`:o?'The two approaches are within a minute.':R.length<2?'UDOT has no time for the other approach right now.':'The other approach is closed.'}</p>
+ ${R.map(r=>row(r,Math.round(r.total)+' min to '+C[canyon].main)).join('')}
+ <a class="go" href="${maps(b.k)}" target="_blank" rel="noopener">Directions this way</a></div>`}
+function resText(r,day){const n=needsRes(r,day);return n===null?'No set reservation days listed':n?`Reservation needed ${n}`:'No reservation needed'}
+function chart(pts,top,nowMin){const X=m=>30+(m-300)/(1080-300)*560,Y=v=>130-Math.max(0,Math.min(v/top,1.08))*110;const P=pts.filter(p=>p[0]>=300&&p[0]<=1080);if(P.length<2)return'';
+ return`<svg viewBox="0 0 600 165" role="img" aria-label="Cars in the canyon by time of day, peaking near ${Math.max(...P.map(p=>p[1])).toLocaleString()}"><line x1="30" x2="590" y1="${Y(top)}" y2="${Y(top)}" stroke="var(--stop)" stroke-dasharray="4 5"/><text x="30" y="${Y(top)-5}">${top.toLocaleString()} cars</text>
+ ${[360,540,720,900,1080].map(m=>`<text x="${X(m)}" y="160" text-anchor="${m===1080?'end':'middle'}">${clock(m).replace(':00','')}</text>`).join('')}
+ <polyline fill="none" stroke="var(--accent)" stroke-width="3" stroke-linejoin="round" points="${P.map(p=>X(p[0]).toFixed(1)+','+Y(p[1]).toFixed(1)).join(' ')}"/>${nowMin!=null?`<circle cx="${X(P.at(-1)[0])}" cy="${Y(P.at(-1)[1])}" r="5" fill="var(--ink)"/>`:''}</svg>`}
+function drawNow(){const c=C[canyon],L=D.live[canyon]||[],today=parts(Date.now());let h='';
+ const R=approaches(k=>D.tt[label(k,c.main)]);const tAge=R.length?Math.round((Date.now()-Math.min(...R.map(r=>r.ms||0)))/6e4):0;
+ h+=routeCard(R,!R.length?'Couldn’t get UDOT drive times. Tap Refresh to try again.':tAge>40?`<span class="warn">Old drive times: ${ago(tAge)}</span>`:'Fastest way up right now');
+ h+='<h2>Lots</h2><div class="card">';
+ if(!L.length)h+='<p class="warn">Couldn’t get UDOT car counts. Tap Refresh to try again.</p>';
+ else{const cur=L[0],age=(Date.now()-cur.ms)/6e4,rt=age<=40&&cur.min<780?Math.max(0,rate(L)):0;
+  if(age>120)h+=`<p class="warn">UDOT’s counts stopped at ${clock(cur.min)}${cur.day===today.day?'':' on '+cur.day}, so there’s no current estimate.</p>`;
+  h+=Object.entries(c.end).map(([r,dest])=>{const m=mark(r),full=(D.fulls||[]).find(f=>f.day===today.day&&f.resort===r);
+   // Alta's own word, if checked in the last 2 hours, beats the estimate.
+   const room=r==='Alta'&&!full&&D.alta&&Date.now()-Date.parse(D.alta.t)<72e5&&/^\W*(available|open)\b/i.test(D.alta.text);
+   const t=approaches(k=>D.tt[label(k,dest)]).filter(x=>x.now>=0&&x.total!=null).map(x=>x.total),drive=t.length?Math.min(...t):null;
+   const p=Math.max(0,Math.round(cur.v/m.cars*100)),pa=drive==null?p:Math.round((cur.v+rt*drive)/m.cars*100),say=x=>x>=100?'at or past its full mark':`about ${x}% full`,[w,col]=full?['Reported full at '+clock(full.min),'stop']:room?['Alta says: '+D.alta.text,'go']:age>120?['Unknown','mid']:tone(Math.max(p,pa));
+   return`<div class="lot"><div class="h"><span>${r}</span><span style="color:var(--${col})">${w}</span></div>${full||age>120?'':`<div class="bar"><i style="width:${Math.min(100,p)}%;background:var(--${col})"></i></div>
+   <p>At ${clock(cur.min)}, ${room?'our estimate was ':''}${say(p)}${drive!=null&&rt>1&&!room?`. By the time you get there, ${say(pa)}`:''}</p>`}
+   <p class="dim">${m.n?`Based on ${m.n} day${m.n>1?'s':''} this lot was reported full`:'Starter guess, until a full-lot report calibrates it'}. ${resText(r,today.day)}. <a href="${SITES[r]}" target="_blank" rel="noopener">Check resort</a></p>${r==='Alta'&&D.alta&&D.alta.t.slice(0,10)===today.day?`<p class="dim">Alta’s own status at ${D.alta.t.slice(11,16).replace(/(\d+):(\d+)/,(_,a,b)=>clock(+a*60+ +b))}: ${esc(D.alta.text)}${D.alta.more?`. ${esc(D.alta.more)}`:''}</p>`:''}${lotCam(r)}${lotMap(r)}</div>`}).join('');
+  const pts=L.filter(x=>x.day===cur.day).map(x=>[x.min,x.v]).reverse();
+  h+=`<div class="lot"><p>${Math.max(0,Math.round(cur.v)).toLocaleString()} cars in ${c.name} at ${clock(cur.min)}${rt>1?`, adding about ${Math.round(rt*60/10)*10} an hour`:''}</p>${chart(pts,c.top,cur.min)}</div>`}
+ h+='</div><h2>Road cameras</h2><div class="cams">'+c.cams.map(([k,n,u])=>{const src=(typeof u==='number'?'https://www.udottraffic.utah.gov/map/Cctv/'+u:u)+'?t='+Math.floor(Date.now()/6e4);return`<figure><a href="${src}" target="_blank" rel="noopener"><img loading="lazy" src="${src}" alt="Live camera: ${n}"></a><figcaption>${n}</figcaption></figure>`}).join('')+'</div>';
+ return h+posts()}
+function savedNote(k){const t=D.ok?.[k];if(!t)return'<p class="warn">No saved history has loaded.</p>';const m=Math.round((Date.now()-Date.parse(t))/6e4);return m>360?`<p class="warn">Saved history is ${ago(m)}.</p>`:''}
+function posts(){const sr='SR-'+canyon,P=(D.posts||[]).filter(p=>{const t=p.text.join(' ');return t.includes(sr)||!/SR-(190|210)/.test(t)}).slice(0,5);
+ return'<h2>UDOT posts</h2><div class="card">'+savedNote('posts')+(P.length?P.map(p=>{const[d,t]=p.t.split('T'),[y,m,dd]=d.split('-'),[hh,mm]=t.slice(0,5).split(':');return`<div class="post"><p class="dim">${+m}/${+dd} ${clock(+hh*60+ +mm)}</p>${p.text.map(x=>`<p>${esc(x)}</p>`).join('')}</div>`}).join(''):D.ok?.posts?'<p class="dim">No recent posts for this canyon.</p>':'<p class="dim">Saved posts show up here once the collector has run.</p>')+'<p style="margin-top:10px"><a href="https://cottonwoodcanyons.udot.utah.gov/road-information/" target="_blank" rel="noopener">Open UDOT’s road page</a></p></div>'}
+function drawNext(){const c=C[canyon],today=parts(Date.now()).day,day=addDay(today),busy=busyDay(day);
+ const whole=Object.keys(D.days).filter(d=>{const k=Object.keys(D.days[d][canyon]||{}).map(Number);return k.length&&Math.min(...k)<=360&&Math.max(...k)>=840});
+ let use=whole.filter(d=>busyDay(d)===busy);const same=use.length>0;if(!same)use=whole;
+ const dn=new Date(day+'T12:00Z').toLocaleDateString('en-US',{weekday:'long',month:'short',day:'numeric',timeZone:'UTC'});
+ const avg=(sel,lo,hi)=>{const v=[];for(const d of Object.keys(D.times||{}).filter(x=>busyDay(x)===busy))for(const[m,t]of Object.entries(D.times[d][sel]||{}))if(+m>=lo&&+m<hi&&t>=0)v.push(t);return v.length>=4?v.reduce((a,b)=>a+b)/v.length:null};
+ const R=approaches(k=>{const t=avg(label(k,c.main),420,600);return t==null?null:{now:t}});let h='';
+ h+=`<div class="card"><p class="dim">${dn}</p>${savedNote('counts')}`;
+ if(use.length){const pts=[];for(let m=300;m<=1080;m+=15){const v=use.map(d=>D.days[d][canyon][m]).filter(x=>x!=null);if(v.length)pts.push([m,v.reduce((a,b)=>a+b)/v.length])}
+  const pk=pts.reduce((a,b)=>b[1]>a[1]?b:a),cap=Math.min(...Object.keys(c.end).map(r=>mark(r).cars)),half=pts.find(p=>p[1]>=cap*.5),pct=Math.round(pk[1]/cap*100);
+  h+=half?`<p class="big">Be up there by ${clock(half[0])}</p><p>That’s when lots usually pass half full. ${pct>=90?'Expect them to fill':'The peak is about '+pct+'% full'}, around ${clock(pk[0])}.</p>`:`<p class="big">Should be an easy day</p><p>The peak is usually about ${pct}% full, around ${clock(pk[0])}.</p>`;
+  h+=chart(pts,c.top)+`<p class="dim">${same?`From ${use.length} ${busy?'weekend or holiday':'weekday'}${use.length>1?'s':''} so far`:`No ${busy?'weekend or holiday':'weekday'} saved yet, so this uses ${use.length} other day${use.length>1?'s':''}`}. ${Object.keys(c.end).some(r=>mark(r).n)?'':'The full mark is still a starter guess. '}Snow isn’t factored in: go earlier on a powder day.</p>`}
+ else h+='<p class="warn">There isn’t a full day of counts to go on yet.</p>';
+ h+='</div>'+(R.length===2?routeCard(R,'Usually faster, 7 to 10am'):'<div class="card"><p class="dim">Best approach for tomorrow shows up after a few mornings of saved drive times.</p></div>');
+ h+='<h2>Parking rules</h2><div class="card">'+Object.keys(c.end).map(r=>`<div class="row"><span>${r}<br><span class="dim">${resText(r,day)}</span></span><a href="${SITES[r]}" target="_blank" rel="noopener">Check</a></div>`).join('')+'</div>';
+ return h+posts()}
+function draw(){const ps=parts(Date.now());const m=mode||(ps.min>=960?'next':'now');
+ for(const[id,v]of[['canyon',canyon],['mode',m]])for(const b of $(id).children)b.setAttribute('aria-pressed',b.dataset.v===v);
+ if(!D)return;const ms=D.live[canyon]?.[0]?.ms,old=ms?Math.round((Date.now()-ms)/6e4):null;
+ $('stamp').textContent=ms?`UDOT counts from ${clock(parts(ms).min)}${old>40?`, ${ago(old)}`:''}`:'No live counts';$('stamp').className=old==null||old>40?'dim warn':'dim';
+ const open=[...document.querySelectorAll('.map')].map(x=>x.open);$('out').innerHTML=m==='now'?drawNow():drawNext();document.querySelectorAll('.map').forEach((x,i)=>x.open=!!open[i])}
+$('canyon').onclick=e=>{const v=e.target.dataset.v;if(v){canyon=v;store.set('canyon',v);draw()}};
+$('mode').onclick=e=>{const v=e.target.dataset.v;if(v){mode=v;draw()}};
+for(const k of['a6','a9']){$(k).value=store.get(k,'');$(k).oninput=e=>{const v=e.target.value;store.set(k,v===''?'':Math.max(0,+v||0));draw()}}
+$('mine').open=mins('a6')==null||mins('a9')==null;
+$('re').onclick=load;draw();load();setInterval(()=>document.hidden||load(),3e5);document.addEventListener('visibilitychange',()=>document.hidden||load());
+</script></body></html>

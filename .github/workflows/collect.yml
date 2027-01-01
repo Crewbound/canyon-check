@@ -1,0 +1,27 @@
+name: Collect canyon data
+on:
+  workflow_dispatch:
+  schedule:
+    # Times are UTC. Utah is UTC-7 in winter: every 15 min 6am-noon, then hourly or so.
+    - cron: "7,22,37,52 13-18 * * *"
+    - cron: "12 0,3,7,11,19-23 * * *"
+permissions:
+  contents: write
+concurrency:
+  group: collect
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 collect.py
+      - if: ${{ !cancelled() }} # if only the counts failed, still save the rest
+        run: |
+          git config user.name "canyon-bot"
+          git config user.email "canyon-bot@users.noreply.github.com"
+          git add data/data.json
+          git diff --cached --quiet && exit 0
+          git commit -m "Update canyon data"
+          git pull --rebase
+          git push
