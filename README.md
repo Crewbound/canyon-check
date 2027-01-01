@@ -31,11 +31,21 @@ minutes stay on your own phone.
 - **Tomorrow** is the average of saved days like it (weekends and holidays, or weekdays), leaving out
   mornings when the road was closed. `collect.py` saves the prediction, stops changing it once the day
   starts, then records what happened. After 5 finished days the page shows how accurate it has been.
-- **Snow** comes from the National Weather Service. It is shown but not used in the time, because nobody
-  knows yet how much earlier these lots fill when it snows. The log will help answer that.
+- **Plan a trip** works back from the time you want to be at a resort to when to leave home, for each
+  approach (`planner.js`). "Leave home by" allows for a slow morning; the later time shown has no cushion.
+  It starts from UDOT's empty-road time plus guessed traffic and snow delays. Saved mornings of the same kind
+  replace the guess as they build up: half the weight after 3 days, and no longer labelled a guess after 8.
+  Every guessed number, and where it came from, is in `START` at the top of `planner.js`.
+  Within 90 minutes of setting off, UDOT's live times pull the estimate too.
+- **Weather** comes from the National Weather Service: overnight snow, and snow, temperature, gusts and
+  visibility in the 3 hours before you arrive. It changes the drive time but not when lots fill, because
+  nobody knows yet how much earlier they fill when it snows. The log will help answer that.
 
 ## Known limits
 
+- Drive times aren't kept by UDOT, so a collector run GitHub skips or delays is a reading lost for good.
+- Closures for avalanche work or crashes can't be predicted. Your own minutes to the starting points are used
+  as typed, so add a few when valley roads are snowy.
 - Counts cover a whole canyon. They can't tell Alta cars from Snowbird cars.
 - Reservation rules are for 2026-27 and are written into `index.html`. Update them each season, along with
   the holiday list, which is in both `index.html` (HOL) and `collect.py` (HOLIDAYS).
@@ -44,4 +54,4 @@ minutes stay on your own phone.
 
 Try the collector on your computer with `python3 collect.py` (Python 3.9 or newer; on Windows use `python` and also run `pip install tzdata`).
 
-Run the tests with `python3 -m unittest discover tests` and, for the page, `node --test tests/test_page.mjs`. They use saved copies of real responses, so they never touch the live sites.
+Run the tests with `python3 -m unittest discover tests` and, for the page, `node --test tests/test_page.mjs tests/test_planner.mjs`. They use saved copies of real responses, so they never touch the live sites.

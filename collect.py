@@ -23,6 +23,8 @@ CAMS = {"Solitude": ("@SolitudeMountain", "Moonbeam Parking Lot"),
         "Brighton lot": ("@brightonresort9647", "Parking Lot - Brighton")}
 # National Weather Service forecast spots, one near the top of each canyon.
 SNOW = {"210": "40.5884,-111.6386", "190": "40.5980,-111.5832"}
+# NWS hazard codes for winter weather, winter storm, blizzard, snow squall, ice storm and lake effect snow.
+WINTER = {"WW", "WS", "BZ", "SQ", "IS", "LE"}
 KEEP_DAYS = 150
 # Busy days besides weekends. index.html has the same list (HOL); a test checks that they match.
 HOLIDAYS = {"2027-01-18", "2027-02-15", *(f"2026-12-{d}" for d in range(18, 32)), *(f"2027-01-0{d}" for d in range(1, 4))}
@@ -284,33 +286,57 @@ def hours(text):
     return int(m[1] or 0) * 24 + int(m[2] or 0)
 
 
-def snow_between(layer, start, end):
-    """Inches forecast between two times, or None if the forecast doesn't cover all of it."""
-    if layer["uom"] != "wmoUnit:mm":
-        raise RuntimeError(f"unexpected snowfall unit {layer['uom']}")
-    total = covered = 0
+def forecast_parts(layer, unit, start, end):
+    """(value, seconds inside, seconds long) for each forecast period overlapping the two times.
+
+    Empty if the forecast doesn't cover all of it.
+    """
+    if layer["uom"] != unit:
+        raise RuntimeError(f"unexpected forecast unit {layer['uom']}, not {unit}")
+    parts = []
     for v in layer["values"]:
         when, length = v["validTime"].split("/")
         a = datetime.fromisoformat(when)
         b = a + timedelta(hours=hours(length))
-        part = (min(b, end) - max(a, start)).total_seconds()
-        if part > 0 and v["value"] is not None:
-            total += v["value"] * part / (b - a).total_seconds()
-            covered += part
-    return round(total / 25.4, 1) if covered >= (end - start).total_seconds() else None
+        inside = (min(b, end) - max(a, start)).total_seconds()
+        if inside > 0 and v["value"] is not None:
+            parts.append((v["value"], inside, (b - a).total_seconds()))
+    return parts if sum(p[1] for p in parts) >= (end - start).total_seconds() else []
 
 
-def add_snow(data, now):
+def snow_between(layer, start, end):
+    """Inches forecast between two times, or None if the forecast doesn't cover all of it."""
+    parts = forecast_parts(layer, "wmoUnit:mm", start, end)
+    return round(sum(v * inside / long for v, inside, long in parts) / 25.4, 1) if parts else None
+
+
+def nws(url, seen):
+    """A forecast page, asked for once per run even if it failed: snow and weather share them."""
+    if url not in seen:
+        try:
+            seen[url] = json.loads(get(url))
+        except Exception as e:
+            seen[url] = e
+    if isinstance(seen[url], Exception):
+        raise seen[url]
+    return seen[url]
+
+
+def forecast(canyon, seen):
+    point = nws("https://api.weather.gov/points/" + SNOW[canyon], seen)
+    return nws(point["properties"]["forecastGridData"], seen)["properties"]
+
+
+def add_snow(data, now, seen=None):
     """Forecast snow for the next two days, in the forecast's own 12-hour halves.
 
     They split at 5am and 5pm Utah time in winter. A day's forecast is left alone once that day starts,
     so the log keeps what was forecast beforehand.
     """
-    failed = []
-    for canyon, spot in SNOW.items():
+    failed, seen = [], {} if seen is None else seen
+    for canyon in SNOW:
         try:
-            point = json.loads(get("https://api.weather.gov/points/" + spot))
-            layer = json.loads(get(point["properties"]["forecastGridData"]))["properties"]["snowfallAmount"]
+            layer = forecast(canyon, seen)["snowfallAmount"]
             for ahead in (1, 2):
                 day = now.date() + timedelta(days=ahead)
                 start = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
@@ -321,6 +347,68 @@ def add_snow(data, now):
                 data.setdefault("snow", {}).setdefault(day.isoformat(), {})[canyon] = {
                     "night": night, "day": by_day, "split": mid.astimezone(TZ).hour * 60,
                     "at": now.isoformat(timespec="minutes")}
+        except Exception as e:
+            failed.append(f"{canyon}: {e}")
+    if failed:
+        raise RuntimeError("; ".join(failed))
+
+
+def weather_block(grid, start, end):
+    """Forecast between two times. A field the forecast doesn't fully cover is None, never 0."""
+    def parts(name, unit):
+        layer = grid.get(name) or {}
+        return forecast_parts(layer, unit, start, end) if layer.get("values") else []  # an empty layer has no unit
+
+    snow = grid.get("snowfallAmount") or {}
+    temp = parts("temperature", "wmoUnit:degC")
+    gust, vis = parts("windGust", "wmoUnit:km_h-1"), parts("visibility", "wmoUnit:m")
+    return {"snow": snow_between(snow, start, end) if snow.get("values") else None,
+            "temp": round(sum(v * s for v, s, _ in temp) / sum(s for _, s, _ in temp) * 9 / 5 + 32, 1) if temp else None,
+            "gust": round(max(v for v, *_ in gust) / 1.609344, 1) if gust else None,
+            "vis": round(min(v for v, *_ in vis) / 1609.344, 1) if vis else None}
+
+
+def winter_hazard(grid, start, end):
+    for v in (grid.get("hazards") or {}).get("values", []):
+        when, length = v["validTime"].split("/")
+        a = datetime.fromisoformat(when)
+        if a < end and a + timedelta(hours=hours(length)) > start and any(h["phenomenon"] in WINTER for h in v["value"] or []):
+            return True
+    return False
+
+
+def add_weather(data, now, seen=None):
+    """Forecast for today and the next two days in 3-hour blocks, for working out when to leave.
+
+    Unlike the snow above, today's keeps updating. Blocks that are over, and anything the forecast
+    no longer covers, keep what was saved before.
+    """
+    failed, seen = [], {} if seen is None else seen
+    for canyon in SNOW:
+        try:
+            grid, days = forecast(canyon, seen), {}
+            for ahead in (0, 1, 2):
+                day = now.date() + timedelta(days=ahead)
+                # Clock times turned into UTC, so blocks are the right length when the clocks change.
+                edges = [datetime(day.year, day.month, day.day, h, tzinfo=TZ).astimezone(timezone.utc) for h in range(0, 24, 3)]
+                after = day + timedelta(days=1)
+                edges.append(datetime(after.year, after.month, after.day, tzinfo=TZ).astimezone(timezone.utc))
+                fresh = [weather_block(grid, a, b) for a, b in zip(edges, edges[1:])]
+                if all(v is None for block in fresh for v in block.values()):
+                    continue  # nothing about this day, so keep the last forecast that had it
+                old = data.get("weather", {}).get(day.isoformat(), {}).get(canyon, {})
+                blocks = []
+                for i, new in enumerate(fresh):
+                    was = old["blocks"][i] if old else {}
+                    first, second = (was, new) if edges[i + 1] <= now else (new, was)
+                    blocks.append({"from": i * 180, "to": i * 180 + 180,
+                                   **{k: second.get(k) if first.get(k) is None else first[k] for k in new}})
+                # The forecast drops an advisory once it ends, so one already seen today still counts.
+                seen_today = ahead == 0 and old.get("advisory") and old["at"][:10] == day.isoformat()
+                days[day.isoformat()] = {"at": now.isoformat(timespec="minutes"), "blocks": blocks,
+                                         "advisory": bool(seen_today) or winter_hazard(grid, edges[0], edges[-1])}
+            for day, entry in days.items():
+                data.setdefault("weather", {}).setdefault(day, {})[canyon] = entry
         except Exception as e:
             failed.append(f"{canyon}: {e}")
     if failed:
@@ -435,10 +523,11 @@ def main():
     if OUT.exists():
         data.update(json.loads(OUT.read_text("utf-8")))
     data.setdefault("ok", {})
-    errors = []
+    errors, seen = [], {}
     for name, step in (("counts", lambda: add_counts(data)), ("times", lambda: add_times(data)),
                        ("posts", lambda: add_posts(data, now)), ("alta", lambda: add_alta(data, now)),
-                       ("cams", lambda: add_cams(data, now)), ("snow", lambda: add_snow(data, now)),
+                       ("cams", lambda: add_cams(data, now)), ("snow", lambda: add_snow(data, now, seen)),
+                       ("weather", lambda: add_weather(data, now, seen)),
                        ("learn", lambda: learn(data)), ("log", lambda: update_log(data, now))):
         try:
             step()
@@ -446,7 +535,7 @@ def main():
         except Exception as e:
             errors.append(f"{name}: {e}")
     oldest = (now.date() - timedelta(days=KEEP_DAYS)).isoformat()
-    for k in ("days", "times", "log", "snow"):
+    for k in ("days", "times", "log", "snow", "weather"):
         data[k] = {d: v for d, v in data.get(k, {}).items() if d >= oldest}
     OUT.parent.mkdir(exist_ok=True)
     # Write beside it, then swap, so a crash can't leave data.json empty.

@@ -2,8 +2,9 @@ name: Collect canyon data
 on:
   workflow_dispatch:
   schedule:
-    # Times are UTC. Utah is UTC-7 in winter: every 15 min 6am-noon, then hourly or so.
-    - cron: "7,22,37,52 13-18 * * *"
+    # Times are UTC. Utah is UTC-7 in winter: every 15 min 5am-noon, then hourly or so.
+    # In summer time (from mid-March) the same runs land an hour later on the clock: 6am-1pm.
+    - cron: "7,22,37,52 12-18 * * *"
     - cron: "12 0,3,7,11,19-23 * * *"
 permissions:
   contents: write

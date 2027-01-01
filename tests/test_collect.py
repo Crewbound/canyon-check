@@ -204,9 +204,119 @@ class Snow(unittest.TestCase):
         self.assertIsNone(collect.snow_between(self.layer(full[0]), a, b))
         self.assertIsNone(collect.snow_between(self.layer(full[0], (full[1][0], None)), a, b))
 
+    def test_wrong_unit_is_an_error(self):
+        a = datetime(2027, 1, 2, tzinfo=timezone.utc)
+        self.assertRaises(RuntimeError, collect.snow_between, {"uom": "wmoUnit:m", "values": []}, a, a + timedelta(hours=6))
+
     def test_period_lengths(self):
         self.assertEqual([collect.hours(x) for x in ("PT6H", "P1D", "P1DT12H")], [6, 24, 36])
         self.assertRaises(RuntimeError, collect.hours, "PT30M")
+
+
+class Weather(unittest.TestCase):
+    EMPTY = {"snow": None, "temp": None, "gust": None, "vis": None}
+
+    def add(self, data, now, **layers):
+        """Runs add_weather with both canyons' sample forecast, or with these layers in place of it."""
+        def get(url, params=None):
+            return json.dumps({"properties": layers}) if layers and "/points/" not in url else fake_get(url, params)
+        with mock.patch.object(collect, "get", get):
+            collect.add_weather(data, now)
+        return data["weather"]
+
+    def layer(self, unit, *values):
+        return {"uom": "wmoUnit:" + unit, "values": [{"validTime": t, "value": v} for t, v in values]}
+
+    def hazard(self, when, *codes):
+        return {"values": [{"validTime": when, "value": [{"phenomenon": c, "significance": "Y"} for c in codes]}]}
+
+    def values(self, block):
+        return {k: block[k] for k in self.EMPTY}
+
+    def test_real_forecast(self):
+        w = self.add(empty(), NOON)
+        self.assertEqual(sorted(w), ["2027-01-01", "2027-01-02", "2027-01-03"])
+        for canyons in w.values():
+            self.assertEqual(sorted(canyons), ["190", "210"])
+            for c in canyons.values():
+                self.assertEqual(sorted(c), ["advisory", "at", "blocks"])
+                self.assertEqual([(b["from"], b["to"]) for b in c["blocks"]], [(m, m + 180) for m in range(0, 1440, 180)])
+        sat = w["2027-01-02"]["210"]
+        self.assertEqual(sat["at"], "2027-01-01T12:00-07:00")
+        # 6-9am is all inside 5-11am, when 68.58 mm is due: half of that is 1.35 in
+        self.assertAlmostEqual(sat["blocks"][2]["snow"], 1.35, delta=0.051)
+        self.assertEqual([w[d]["210"]["advisory"] for d in sorted(w)], [True, True, True])  # 11pm Friday to 5am Sunday
+        self.assertIsNone(w["2027-01-03"]["210"]["blocks"][2]["vis"])  # visibility is only forecast for a day and a half
+        self.assertIsNotNone(w["2027-01-03"]["210"]["blocks"][2]["gust"])
+
+    def test_units_and_how_each_field_is_combined(self):
+        # 6-9am Utah time is 13:00-16:00 UTC
+        w = self.add(empty(), NOON, snowfallAmount=self.layer("mm", ("2027-01-02T12:00:00+00:00/PT6H", 50.8)),
+                     temperature=self.layer("degC", ("2027-01-02T13:00:00+00:00/PT1H", 0), ("2027-01-02T14:00:00+00:00/PT2H", -15)),
+                     windGust=self.layer("km_h-1", ("2027-01-02T12:00:00+00:00/PT2H", 80.4672), ("2027-01-02T14:00:00+00:00/PT3H", 16)),
+                     visibility=self.layer("m", ("2027-01-02T13:00:00+00:00/PT2H", 16093.44), ("2027-01-02T15:00:00+00:00/PT1H", 804.672)))
+        blocks = w["2027-01-02"]["190"]["blocks"]
+        self.assertEqual(blocks[2], {"from": 360, "to": 540, "snow": 1.0, "temp": 14.0, "gust": 50.0, "vis": 0.5})
+        self.assertEqual(self.values(blocks[1]), self.EMPTY)  # only partly covered
+        self.assertFalse(w["2027-01-02"]["190"]["advisory"])
+
+    def test_missing_layers_are_unknown_not_zero(self):
+        w = self.add(empty(), NOON, windGust=self.layer("km_h-1", ("2027-01-02T00:00:00+00:00/P1D", 0)),
+                     snowfallAmount={"values": []}, temperature=self.layer("degC", ("2027-01-02T00:00:00+00:00/P1D", None)))
+        self.assertEqual(self.values(w["2027-01-02"]["210"]["blocks"][2]), {**self.EMPTY, "gust": 0.0})
+
+    def test_wrong_unit_is_an_error_and_saves_nothing(self):
+        data = empty()
+        with self.assertRaises(RuntimeError):
+            self.add(data, NOON, temperature=self.layer("degF", ("2027-01-02T00:00:00+00:00/P1D", 20)))
+        self.assertNotIn("weather", data)
+
+    def test_today_updates_but_finished_and_uncovered_blocks_keep_their_values(self):
+        data, gust = empty(), lambda when, v: self.layer("km_h-1", (when, v))
+        self.add(data, NOON.replace(hour=5), windGust=gust("2027-01-01T07:00:00+00:00/P3D", 16.09344))
+        w = self.add(data, NOON, windGust=gust("2027-01-01T07:00:00+00:00/PT15H", 32.18688))  # up to 3pm
+        today = w["2027-01-01"]["210"]
+        self.assertEqual([b["gust"] for b in today["blocks"]], [10, 10, 10, 10, 20, 10, 10, 10])
+        self.assertEqual(today["at"], "2027-01-01T12:00-07:00")
+        self.assertEqual(w["2027-01-02"]["210"]["at"], "2027-01-01T05:00-07:00")  # nothing new about tomorrow
+
+    def test_advisories(self):
+        gust = self.layer("km_h-1", ("2027-01-01T07:00:00+00:00/P3D", 16))
+        def days(when, *codes, data=None, now=NOON):
+            w = self.add(data or empty(), now, windGust=gust, hazards=self.hazard(when, *codes))
+            return [w[d]["210"]["advisory"] for d in ("2027-01-01", "2027-01-02", "2027-01-03")]
+        for code in ("WW", "WS", "BZ", "SQ", "IS"):
+            self.assertEqual(days("2027-01-02T07:00:00+00:00/P1D", "HW", code), [False, True, False])  # midnight to midnight
+        self.assertEqual(days("2027-01-02T07:00:00+00:00/P1D", "HW"), [False] * 3)
+        self.assertEqual(days("2027-01-02T07:00:00+00:00/P1D"), [False] * 3)
+
+    def test_advisory_that_ended_today_still_counts_but_a_cancelled_one_does_not(self):
+        data = empty()
+        gust = self.layer("km_h-1", ("2027-01-01T07:00:00+00:00/P3D", 16))
+        self.add(data, NOON.replace(hour=5), windGust=gust, hazards=self.hazard("2027-01-01T12:00:00+00:00/P1DT6H", "WS"))
+        w = self.add(data, NOON, windGust=gust, hazards={"values": []})
+        self.assertEqual([w[d]["210"]["advisory"] for d in sorted(w)], [True, False, False])
+
+    def test_clock_changes(self):
+        for day, lengths in ((datetime(2027, 3, 14, tzinfo=collect.TZ), [2] + [3] * 7),
+                             (datetime(2027, 11, 7, tzinfo=collect.TZ), [4] + [3] * 7)):
+            utc = day.astimezone(timezone.utc).replace(hour=0)
+            # 25.4 mm every hour, so a block's inches are its length in hours
+            w = self.add(empty(), day.replace(hour=12), snowfallAmount=self.layer("mm", (utc.isoformat() + "/P4D", 25.4 * 96)))
+            self.assertEqual([b["snow"] for b in w[day.date().isoformat()]["190"]["blocks"]], lengths)
+
+    def test_one_canyon_failing_keeps_the_other_and_its_own_last_forecast(self):
+        data = empty()
+        before = json.dumps(self.add(data, NOON)["2027-01-02"]["210"])
+
+        def get(url, params=None):
+            if url.endswith("nws_alta"):
+                raise OSError("500")
+            return fake_get(url, params)
+        with mock.patch.object(collect, "get", get):
+            self.assertRaises(RuntimeError, collect.add_weather, data, NOON.replace(hour=13))
+        self.assertEqual(json.dumps(data["weather"]["2027-01-02"]["210"]), before)
+        self.assertEqual(data["weather"]["2027-01-02"]["190"]["at"], "2027-01-01T13:00-07:00")
 
 
 class Log(unittest.TestCase):
@@ -315,7 +425,21 @@ class Collector(unittest.TestCase):
             data = self.run_main(Path(d) / "data.json")
         self.assertEqual(data["cams"], {"Solitude": "k5Lg7GsnMRs", "Brighton": "uZ24vqOWEkQ", "Brighton lot": "4a-3iEM7bHk"})
         self.assertIn("🅿️", data["posts"][0]["text"][0])
-        self.assertEqual(sorted(data["ok"]), ["alta", "cams", "counts", "learn", "log", "posts", "snow", "times"])
+        self.assertEqual(sorted(data["ok"]), ["alta", "cams", "counts", "learn", "log", "posts", "snow", "times", "weather"])
+
+    def test_each_forecast_page_is_fetched_once_even_if_it_fails(self):
+        for broken in (False, True):
+            urls = []
+
+            def get(url, params=None):
+                urls.append(url)
+                if broken and url.endswith("nws_alta"):
+                    raise OSError("500")
+                return fake_get(url, params)
+            with tempfile.TemporaryDirectory() as d, mock.patch.object(collect.sys, "stderr"):
+                self.run_main(Path(d) / "data.json", get)
+            asked = [u for u in urls if "api.weather.gov" in u]
+            self.assertEqual((len(asked), len(set(asked))), (4, 4))
 
     def test_cameras_are_tried_again_after_a_youtube_failure(self):
         def get(url, params=None):
@@ -354,9 +478,9 @@ class Collector(unittest.TestCase):
         keep, drop = ((today - timedelta(days=n)).isoformat() for n in (149, 151))
         with tempfile.TemporaryDirectory() as d:
             out = Path(d) / "data.json"
-            out.write_text(json.dumps({**empty(), **{k: {keep: {}, drop: {}} for k in ("days", "times", "log", "snow")}}), "utf-8")
+            out.write_text(json.dumps({**empty(), **{k: {keep: {}, drop: {}} for k in ("days", "times", "log", "snow", "weather")}}), "utf-8")
             after = self.run_main(out, get)
-        for k in ("days", "times", "log", "snow"):
+        for k in ("days", "times", "log", "snow", "weather"):
             self.assertIn(keep, after[k])
             self.assertNotIn(drop, after[k])
         self.assertNotIn("posts", after["ok"])
