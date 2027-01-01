@@ -2,8 +2,8 @@
 
 Samples are real responses saved on Jan 1, 2027, trimmed to the parts the collector reads.
 """
-import json, sys, tempfile, unittest
-from datetime import datetime
+import json, re, sys, tempfile, unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -25,6 +25,11 @@ def empty():
 def fake_get(url, params=None):
     """Stands in for the network: a saved response for every site."""
     streams = json.loads(sample("streams.json"))
+    if "api.weather.gov" in url:
+        if "/points/" in url:
+            name = "nws_alta" if url.endswith(collect.SNOW["210"]) else "nws_brighton"
+            return json.dumps({"properties": {"forecastGridData": "https://api.weather.gov/" + name}})
+        return sample(url.split("/")[-1] + ".json")
     if "oembed" in url:
         vid = params["url"].split("=")[1]
         return json.dumps({"title": next(t for s in streams.values() for v, t in s if v == vid)})
@@ -49,6 +54,23 @@ class FullPosts(unittest.TestCase):
         self.check(["Solitude"], "Solitude parking is FULL, do not drive up until later.")
         self.check(["Alta"], "Alta parking is full, Snowbird still has space.")
         self.check(["Alta"], "❌ FULL: Alta")
+        self.check(["Brighton"], "PARKING UPDATE", "Brighton: FULL")
+        self.check(["Brighton"], "Brighton parking is full with no spaces available.")
+        self.check(["Alta"], "Buses are running, Alta parking is full.")
+
+    def test_only_the_full_resort_is_marked(self):
+        self.check(["Brighton"], "Brighton parking is FULL, head to Solitude instead.")
+        self.check(["Brighton"], "Brighton parking is full, Solitude is filling fast.")
+        self.check(["Alta"], "Alta parking is full but Snowbird still has parking.")
+        self.check(["Brighton"], "Parking is FULL at Brighton, head to Solitude instead.")
+        self.check(["Brighton"], "❌ FULL: Brighton Resort parking, consider Solitude")
+        self.check(["Alta"], "Parking is FULL for Alta Ski Area, Snowbird is filling fast.")
+        self.check(["Brighton"], "Solitude parking is filling fast, Brighton parking is full.")
+        self.check(["Brighton"], "Brighton parking is full, use the park and ride lots.")
+        self.check(["Brighton"], "Brighton parking is full with no parking available.")
+        self.check(["Alta", "Snowbird"], "Alta, Snowbird lots are full")
+        self.check(["Alta", "Snowbird", "Brighton"], "Alta, Snowbird, and Brighton lots are full.")
+        self.check(["Alta", "Snowbird"], "FULL: Alta, Snowbird parking")
 
     def test_lookalikes(self):
         for text in ("Wait for the bus (Alta parking could fill before you reach your destination)",
@@ -56,7 +78,12 @@ class FullPosts(unittest.TestCase):
                      "Brighton parking is almost full.", "If Solitude lots are full, take the bus.",
                      "Arrive before Snowbird parking is full.", "Alta parking reservations are full today.",
                      "Brighton parking was full yesterday.", "Click for full details on Alta parking.",
-                     "Snowbird parking is no longer full.", "Parking is full."):
+                     "Snowbird parking is no longer full.",
+                     "Snowbird parking is 80% full.", "Solitude lots are about 3/4 full.", "Brighton lots are half full.",
+                     "Brighton parking is usually full by 9am.", "Alta parking lots were full by 8:30am last Saturday.",
+                     "Brighton parking has reopened after being full.", "Plan for full parking lots at Alta this weekend.",
+                     "Park and ride lot for Brighton buses is full.", "Buses to Alta are full, park at the 9400 S lot.",
+                     "Full closure of SR-210 at the Alta parking lots.", "Parking is full."):
             self.check([], text)
 
 
@@ -75,6 +102,23 @@ class Posts(unittest.TestCase):
             collect.add_posts(data, NOON)
             collect.add_posts(data, NOON)
         self.assertEqual(data["fulls"], [{"day": "2027-01-01", "resort": "Brighton", "min": 697}])
+
+
+    def test_empty_feed_is_fine_but_a_missing_feed_is_an_error(self):
+        data = {**empty(), "posts": ["old"]}
+        with mock.patch.object(collect, "get", lambda *a: "<h1>Down for maintenance</h1>"):
+            self.assertRaises(RuntimeError, collect.add_posts, data, NOON)
+        self.assertEqual(data["posts"], ["old"])
+        with mock.patch.object(collect, "get", lambda *a: "<h2>Road and Parking Status Updates</h2>"):
+            collect.add_posts(data, NOON)
+        self.assertEqual(data["posts"], [])
+
+    def test_fulls_from_earlier_days_are_kept(self):
+        old = {"day": "2026-12-20", "resort": "Alta", "min": 600}
+        data = {**empty(), "fulls": [old]}
+        with mock.patch.object(collect, "get", fake_get):
+            collect.add_posts(data, NOON)
+        self.assertEqual([f["resort"] for f in data["fulls"]], ["Alta", "Brighton"])
 
 
 class Alta(unittest.TestCase):
@@ -97,9 +141,155 @@ class Alta(unittest.TestCase):
         self.assertEqual(self.fulls("Almost Full", NOON.replace(hour=15)), [])
         self.assertEqual(self.fulls("Lots Full", NOON, "alta_morning.html"), [])  # last changed two days earlier
 
+        self.assertEqual(self.fulls("Reservations Full", NOON.replace(hour=15)), [])
+        self.assertEqual(self.fulls("75% Full", NOON.replace(hour=15)), [])
+
+    def test_earliest_full_time_wins(self):
+        data = {**empty(), "fulls": [{"day": "2027-01-01", "resort": "Alta", "min": 690}]}
+        collect.record_full(data, "Alta", NOON.replace(hour=9))
+        collect.record_full(data, "Alta", NOON)
+        self.assertEqual(data["fulls"], [{"day": "2027-01-01", "resort": "Alta", "min": 540}])
+
+    def test_failed_check_keeps_the_last_status(self):
+        data = {**empty(), "alta": {"text": "Available"}}
+        with mock.patch.object(collect, "get", mock.Mock(side_effect=OSError)):
+            self.assertRaises(OSError, collect.add_alta, data, NOON)
+        self.assertEqual(data["alta"]["text"], "Available")
+
     def test_changed_page_is_an_error_not_a_guess(self):
         with self.assertRaises(RuntimeError):
             collect.parse_alta("<html>Parking</html>", NOON)
+
+
+class Snow(unittest.TestCase):
+    def test_real_forecast(self):
+        data = empty()
+        with mock.patch.object(collect, "get", fake_get):
+            collect.add_snow(data, NOON)
+        # 12.7 mm is 0.5 in; 68.58 + 119.38 mm is 7.4 in
+        self.assertEqual({k: data["snow"]["2027-01-02"]["210"][k] for k in ("night", "day", "split")},
+                         {"night": 0.5, "day": 7.4, "split": 300})
+        self.assertEqual(sorted(data["snow"]), ["2027-01-02", "2027-01-03"])
+
+    def layer(self, *values):
+        return {"uom": "wmoUnit:mm", "values": [{"validTime": t, "value": v} for t, v in values]}
+
+    def test_one_canyon_failing_does_not_stop_the_other(self):
+        data = empty()
+
+        def get(url, params=None):
+            if url.endswith("nws_alta"):
+                raise OSError("500")
+            return fake_get(url, params)
+        with mock.patch.object(collect, "get", get):
+            self.assertRaises(RuntimeError, collect.add_snow, data, NOON)
+        self.assertEqual(list(data["snow"]["2027-01-02"]), ["190"])
+
+    def test_uncovered_evening_keeps_the_last_forecast(self):
+        data = empty()
+        with mock.patch.object(collect, "get", fake_get):
+            collect.add_snow(data, NOON)
+            before = json.dumps(data["snow"]["2027-01-03"])
+            grid = json.loads(sample("nws_alta.json"))
+            grid["properties"]["snowfallAmount"]["values"] = []
+        with mock.patch.object(collect, "get", lambda u, p=None: fake_get(u) if "/points/" in u else json.dumps(grid)):
+            collect.add_snow(data, NOON.replace(hour=20))
+        self.assertEqual(json.dumps(data["snow"]["2027-01-03"]), before)
+
+    def test_gaps_are_unknown_not_zero(self):
+        a = datetime(2027, 1, 2, tzinfo=timezone.utc)
+        b = a + timedelta(hours=12)
+        full = ("2027-01-02T00:00:00+00:00/PT6H", 25.4), ("2027-01-02T06:00:00+00:00/PT6H", 0)
+        self.assertEqual(collect.snow_between(self.layer(*full), a, b), 1.0)
+        self.assertIsNone(collect.snow_between(self.layer(full[0]), a, b))
+        self.assertIsNone(collect.snow_between(self.layer(full[0], (full[1][0], None)), a, b))
+
+    def test_period_lengths(self):
+        self.assertEqual([collect.hours(x) for x in ("PT6H", "P1D", "P1DT12H")], [6, 24, 36])
+        self.assertRaises(RuntimeError, collect.hours, "PT30M")
+
+
+class Log(unittest.TestCase):
+    """A made-up day climbs steadily from 5am, peaks at noon, then empties."""
+
+    def day(self, peak, start=300):
+        return {str(m): max(0, round(peak * (1 - abs(m - 720) / (720 - start)))) for m in range(0, 1440, 15)}
+
+    def data(self, **days):
+        return {**empty(), "days": {"2027-" + d[1:].replace("_", "-"): {"190": v} for d, v in days.items()}}
+
+    def test_busy_days_match_the_page(self):
+        page = (Path(collect.__file__).parent / "index.html").read_text("utf-8")
+        line = re.search(r"const HOL=.*", page)[0]
+        want = set(re.findall(r"'(\d{4}-\d\d-\d\d)'", line))
+        for first, last, prefix in re.findall(r"let d=(\d+);d<=(\d+);d\+\+\)HOL\.add\('([\d-]+)'", line):
+            want |= {f"{prefix}{d}" for d in range(int(first), int(last) + 1)}
+        self.assertEqual(collect.HOLIDAYS, want)
+
+    def test_predicts_from_days_like_it(self):
+        data = self.data(_01_09=self.day(2800), _01_10=self.day(3200), _01_12=self.day(900))
+        p = collect.predict(data, "2027-01-16", "190", datetime(2027, 1, 14, 12, tzinfo=collect.TZ))
+        self.assertEqual((p["n"], p["alike"], p["peak"], p["peakAt"], p["half"]), (2, True, 3000, 720, 510))
+        p = collect.predict(data, "2027-01-15", "190", datetime(2027, 1, 14, 12, tzinfo=collect.TZ))
+        self.assertEqual((p["n"], p["peak"], p["half"]), (1, 900, None))
+
+    def test_prediction_freezes_when_its_day_starts_then_gets_scored(self):
+        data = self.data(_01_09=self.day(3000))
+        at = lambda d, h: datetime(2027, 1, d, h, tzinfo=collect.TZ)
+        collect.update_log(data, at(15, 20))
+        before = {k: v for k, v in data["log"]["2027-01-16"]["190"].items() if k != "curve"}
+        data["days"]["2027-01-16"] = {"190": self.day(2000)}
+        data["fulls"] = [{"day": "2027-01-16", "resort": "Brighton", "min": 690}]
+        collect.update_log(data, at(16, 20))
+        self.assertEqual(data["log"]["2027-01-16"]["190"], before)
+        collect.update_log(data, at(17, 1))
+        done = data["log"]["2027-01-16"]["190"]
+        self.assertEqual(done["made"], before["made"])
+        self.assertEqual(done["actual"], {"half": 615, "fills": None, "peak": 2000, "peakAt": 720, "full": {"Brighton": 690}})
+        self.assertEqual(data["accuracy"]["190"], {"days": 1, "timed": 1, "typical": 105, "worst": 105, "wrong": 0})
+
+    def test_one_missing_count_does_not_bend_the_average(self):
+        quiet = self.day(800)
+        at = datetime(2027, 1, 14, 12, tzinfo=collect.TZ)
+        want = collect.predict(self.data(_01_09=quiet, _01_10=self.day(3000)), "2027-01-16", "190", at)
+        del quiet["600"]
+        got = collect.predict(self.data(_01_09=quiet, _01_10=self.day(3000)), "2027-01-16", "190", at)
+        self.assertEqual((got["half"], got["peak"]), (want["half"], want["peak"]))
+
+    def test_road_closures_are_left_out(self):
+        data = self.data(_01_09=self.day(3000), _01_10=self.day(200))
+        at = datetime(2027, 1, 14, 12, tzinfo=collect.TZ)
+        west, south = "6200 S to Brighton", "9000 S to Brighton"
+        data["times"]["2027-01-10"] = {west: {"480": -1, "495": -1}, south: {"480": 30, "495": 30}}
+        self.assertEqual(collect.predict(data, "2027-01-16", "190", at)["n"], 2)  # one way was open
+        data["times"]["2027-01-10"][south] = {"480": -1, "495": -1}
+        self.assertEqual(collect.predict(data, "2027-01-16", "190", at)["peak"], 3000)
+        data["log"] = {"2027-01-10": {"190": collect.predict(data, "2027-01-16", "190", at)}}
+        collect.update_log(data, datetime(2027, 1, 11, 1, tzinfo=collect.TZ))
+        self.assertTrue(data["log"]["2027-01-10"]["190"]["closed"])
+        self.assertNotIn("190", data["accuracy"])
+
+    def test_fill_time_and_starter_guess(self):
+        data = self.data(_01_09=self.day(3600))
+        at = datetime(2027, 1, 14, 12, tzinfo=collect.TZ)
+        p = collect.predict(data, "2027-01-16", "190", at)
+        self.assertEqual((p["mark"], p["learned"], p["fills"], p["peakAt"]), (3000, False, 660, 720))
+        data["marks"] = {"Brighton": {"cars": 3400, "n": 1}}  # Solitude's 3,000 guess still fills first
+        self.assertEqual([collect.predict(data, "2027-01-16", "190", at)[k] for k in ("mark", "learned")], [3000, False])
+        data["marks"] = {"Brighton": {"cars": 2000, "n": 1}}
+        self.assertEqual([collect.predict(data, "2027-01-16", "190", at)[k] for k in ("mark", "learned")], [2000, True])
+
+    def test_accuracy_over_several_days(self):
+        pairs = [(500, 520), (500, 500), (500, 600), (500, None), (None, None)]
+        log = {f"2027-01-0{i}": {"190": {"half": a, "actual": {"half": b}, "closed": False}} for i, (a, b) in enumerate(pairs, 1)}
+        self.assertEqual(collect.accuracy(log, "190"), {"days": 5, "timed": 3, "typical": 20, "worst": 100, "wrong": 1})
+        self.assertIsNone(collect.accuracy(log, "210"))
+
+    def test_days_with_holes_are_not_used_or_scored(self):
+        holes = {m: v for m, v in self.day(3000).items() if not 480 < int(m) < 600}
+        self.assertIsNone(collect.whole_day(holes))
+        self.assertIsNone(collect.whole_day({}))
+        self.assertIsNone(collect.predict(self.data(_01_09=holes), "2027-01-16", "190", datetime(2027, 1, 14, tzinfo=collect.TZ)))
 
 
 class Collector(unittest.TestCase):
@@ -125,7 +315,21 @@ class Collector(unittest.TestCase):
             data = self.run_main(Path(d) / "data.json")
         self.assertEqual(data["cams"], {"Solitude": "k5Lg7GsnMRs", "Brighton": "uZ24vqOWEkQ", "Brighton lot": "4a-3iEM7bHk"})
         self.assertIn("🅿️", data["posts"][0]["text"][0])
-        self.assertEqual(sorted(data["ok"]), ["alta", "cams", "counts", "posts", "times"])
+        self.assertEqual(sorted(data["ok"]), ["alta", "cams", "counts", "learn", "log", "posts", "snow", "times"])
+
+    def test_cameras_are_tried_again_after_a_youtube_failure(self):
+        def get(url, params=None):
+            if "brighton" in url:
+                raise OSError("503")
+            return fake_get(url, params)
+        data = empty()
+        with mock.patch.object(collect, "get", get):
+            self.assertRaises(RuntimeError, collect.add_cams, data, NOON)
+        self.assertEqual(data["cams"], {"Solitude": "k5Lg7GsnMRs"})
+        self.assertNotIn("camday", data)
+        with mock.patch.object(collect, "get", fake_get):
+            collect.add_cams(data, NOON)
+        self.assertEqual((len(data["cams"]), data["camday"]), (3, "2027-01-01"))
 
     def test_dead_sites_leave_saved_history_alone(self):
         def dead(*a):
@@ -138,8 +342,33 @@ class Collector(unittest.TestCase):
                 self.run_main(out, dead)
             after = json.loads(out.read_text("utf-8"))
         self.assertEqual(after["fulls"], before["fulls"])
-        self.assertEqual(after["ok"], {})
+        self.assertEqual(sorted(after["ok"]), ["learn", "log"])
         self.assertEqual(after["marks"], {"Alta": {"cars": 3500, "n": 1}})
+
+    def test_old_history_is_pruned_and_one_dead_site_is_not_fatal(self):
+        def get(url, params=None):
+            if url == collect.POSTS:
+                raise OSError("offline")
+            return fake_get(url, params)
+        today = datetime.now(collect.TZ).date()
+        keep, drop = ((today - timedelta(days=n)).isoformat() for n in (149, 151))
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "data.json"
+            out.write_text(json.dumps({**empty(), **{k: {keep: {}, drop: {}} for k in ("days", "times", "log", "snow")}}), "utf-8")
+            after = self.run_main(out, get)
+        for k in ("days", "times", "log", "snow"):
+            self.assertIn(keep, after[k])
+            self.assertNotIn(drop, after[k])
+        self.assertNotIn("posts", after["ok"])
+
+    def test_counts_are_fetched_in_pages(self):
+        row = {"FREEWAY_ID": "190", "TIME_ID": 1798826400000, "NET_VOLUME_ON_ROUTE": 5}
+        pages = [[{**row, "NET_VOLUME_ON_ROUTE": None}] * 1000, [row]]
+        data = empty()
+        with mock.patch.object(collect, "query", side_effect=pages) as q:
+            collect.add_counts(data)
+        self.assertEqual(q.call_args.kwargs["resultOffset"], 1000)
+        self.assertEqual(data["days"], {"2027-01-01": {"190": {"660": 5}}})
 
     def test_mark_is_the_median_of_full_days(self):
         data = empty()

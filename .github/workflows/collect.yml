@@ -15,6 +15,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }} # a run that waited its turn needs the newest data, not the data from when it was queued
       - run: python3 collect.py
       - if: ${{ !cancelled() }} # if only the counts failed, still save the rest
         run: |

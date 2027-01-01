@@ -76,67 +76,85 @@ async function load(){$('stamp').textContent='Checking UDOT…';
   (d.live[r.FREEWAY_ID]??=[]).push({...p,ms:r.TIME_ID,v:r.NET_VOLUME_ON_ROUTE});
   if(p.min%15===0)((d.days[p.day]??={})[r.FREEWAY_ID]??={})[p.min]=r.NET_VOLUME_ON_ROUTE}
  for(const k in d.live)d.live[k].sort((a,b)=>b.ms-a.ms);
- for(const r of t.value||[])d.tt[r.Label]={now:r.Current_Travel_Time__min_,free:r.Free_Flow_Travel_Time__min_,ms:r.LATEST_LOCAL_DATETIME};
+ for(const r of t.value||[])if(r.Current_Travel_Time__min_!=null&&r.LATEST_LOCAL_DATETIME)d.tt[r.Label]={now:r.Current_Travel_Time__min_,free:r.Free_Flow_Travel_Time__min_,ms:r.LATEST_LOCAL_DATETIME};
  D=d;draw()}
 const mins=k=>{const v=store.get(k,'');return v===''?null:+v};
 const access=()=>({W:mins('a6'),S:mins('a9')});
 const label=(k,dest)=>`${k==='W'?'6200 S':'9000 S'} to ${dest}`;
-function maps(k){const dest=encodeURIComponent(C[canyon].main==='Alta'?'Alta Ski Area, Alta, UT':'Brighton Resort, Brighton, UT');
+const PLACE={Alta:'Alta Ski Area, Alta, UT',Snowbird:'Snowbird, UT',Brighton:'Brighton Resort, Brighton, UT',Solitude:'Solitude Mountain Resort, UT'};
+function maps(k,to){const dest=encodeURIComponent(PLACE[to]);
  const via=encodeURIComponent(k==='W'?(canyon==='210'?'Wasatch Blvd & Bengal Blvd, Cottonwood Heights, UT':'6200 S & Wasatch Blvd, Holladay, UT'):'9400 S & 2300 E, Sandy, UT');
  return`https://www.google.com/maps/dir/?api=1&destination=${dest}&waypoints=${via}&travelmode=driving`}
 function mark(r){const m=D.marks?.[r];return m?{cars:m.cars,n:m.n}:{cars:C[canyon].top,n:0}}
 const tone=p=>p>=90?['Likely full or close','stop']:p>=75?['Getting tight','mid']:p>=50?['Filling','mid']:['Plenty of room','go'];
 function rate(L){const a=L[0],b=L.find(x=>x.day===a.day&&a.ms-x.ms>=18e5);return b?(a.v-b.v)/((a.ms-b.ms)/6e4):0}
 function approaches(get){const a=access();return['W','S'].map(k=>{const t=get(k);return t?{k,name:k==='S'&&canyon==='190'?'9000 South, then Wasatch Blvd':k==='S'?'9400 South':'I-215 to Wasatch Blvd',...t,total:a[k]==null?null:a[k]+t.now}:null}).filter(Boolean)}
-function routeCard(R,when){if(!R.length)return`<div class="card"><p class="warn">${when}</p></div>`;
- const open=R.filter(r=>r.now>=0).sort((a,b)=>a.total-b.total);if(!open.length)return`<div class="card"><p class="big" style="color:var(--stop)">UDOT shows the road closed</p></div>`;
- const row=(r,txt)=>`<div class="row"><span>${r.name}<br><span class="dim">${r.now<0?'closed':r.free==null?'usual morning':r.now-r.free>0?`${r.now-r.free} min of delay`:'no delay'}</span></span><b>${r.now<0?'–':txt}</b></div>`;
- if(open.some(r=>r.total==null))return`<div class="card"><p class="dim">${when.replace('Fastest way up','Drive times')}</p>${R.map(r=>row(r,`${Math.round(r.now)} min from ${r.k==='W'?'6200 S':'9000 S'}`)).join('')}<p class="warn">Add your minutes to each starting point below to see which way is faster for you.</p></div>`;
+function routeCard(R,when,to=C[canyon].main){if(!R.length)return`<div class="card"><p class="warn">${when}</p></div>`;
+ const open=R.filter(r=>r.now>=0).sort((a,b)=>a.total-b.total);if(!open.length&&R.length<2)return`<div class="card"><p class="dim">${when.replace('Fastest way up','Drive times')}</p><p class="big">${R[0].name} is closed</p><p>UDOT has no time for the other approach right now.</p></div>`;
+ if(!open.length)return`<div class="card"><p class="dim">${when.replace('Fastest way up','Drive times')}</p><p class="big" style="color:var(--stop)">UDOT shows the road closed</p></div>`;
+ const row=(r,txt)=>`<div class="row"><span>${r.name}<br><span class="dim">${r.now<0?'closed':r.note?r.note:r.free==null?'usual morning':r.now-r.free>0?`${r.now-r.free} min of delay`:'no delay'}</span></span><b>${r.now<0?'–':txt}</b></div>`;
+ if(open.some(r=>r.total==null))return`<div class="card"><p class="dim">${when.replace('Fastest way up','Drive times').replace('Usually faster','Usual drive times')}</p>${R.map(r=>row(r,`${Math.round(r.now)} min from ${r.k==='W'?'6200 S':'9000 S'}`)).join('')}<p class="warn">Add your minutes to each starting point below to see which way is faster for you.</p></div>`;
  const b=open[0],o=open[1],diff=o?Math.round(o.total-b.total):0;
- return`<div class="card"><p class="dim">${when}</p><p class="big">${o&&diff<2?'Either way, it’s a toss-up':o||R.length===2?'Take '+b.name:b.name}</p>
+ return`<div class="card"><p class="dim">${R.length<2?when.replace('Fastest way up','Drive time'):when}</p><p class="big">${o&&diff<2?'Either way, it’s a toss-up':o||R.length===2?'Take '+b.name:b.name}</p>
  <p>${o&&diff>=2?`About ${diff} min faster than ${o.name}.`:o?'The two approaches are within a minute.':R.length<2?'UDOT has no time for the other approach right now.':'The other approach is closed.'}</p>
- ${R.map(r=>row(r,Math.round(r.total)+' min to '+C[canyon].main)).join('')}
- <a class="go" href="${maps(b.k)}" target="_blank" rel="noopener">Directions this way</a></div>`}
-function resText(r,day){const n=needsRes(r,day);return n===null?'No set reservation days listed':n?`Reservation needed ${n}`:'No reservation needed'}
+ ${R.map(r=>row(r,Math.round(r.total)+' min to '+to)).join('')}
+ <a class="go" href="${maps(b.k,to)}" target="_blank" rel="noopener">Directions this way</a></div>`}
+function resText(r,day){const n=needsRes(r,day);return n===null?'No set reservation days listed':day>'2027-04-30'?'Reservation rules not updated for this date':n?`Reservation needed ${n}`:'No reservation needed'}
 function chart(pts,top,nowMin){const X=m=>30+(m-300)/(1080-300)*560,Y=v=>130-Math.max(0,Math.min(v/top,1.08))*110;const P=pts.filter(p=>p[0]>=300&&p[0]<=1080);if(P.length<2)return'';
  return`<svg viewBox="0 0 600 165" role="img" aria-label="Cars in the canyon by time of day, peaking near ${Math.max(...P.map(p=>p[1])).toLocaleString()}"><line x1="30" x2="590" y1="${Y(top)}" y2="${Y(top)}" stroke="var(--stop)" stroke-dasharray="4 5"/><text x="30" y="${Y(top)-5}">${top.toLocaleString()} cars</text>
  ${[360,540,720,900,1080].map(m=>`<text x="${X(m)}" y="160" text-anchor="${m===1080?'end':'middle'}">${clock(m).replace(':00','')}</text>`).join('')}
  <polyline fill="none" stroke="var(--accent)" stroke-width="3" stroke-linejoin="round" points="${P.map(p=>X(p[0]).toFixed(1)+','+Y(p[1]).toFixed(1)).join(' ')}"/>${nowMin!=null?`<circle cx="${X(P.at(-1)[0])}" cy="${Y(P.at(-1)[1])}" r="5" fill="var(--ink)"/>`:''}</svg>`}
 function drawNow(){const c=C[canyon],L=D.live[canyon]||[],today=parts(Date.now());let h='';
- const R=approaches(k=>D.tt[label(k,c.main)]);const tAge=R.length?Math.round((Date.now()-Math.min(...R.map(r=>r.ms||0)))/6e4):0;
- h+=routeCard(R,!R.length?'Couldn’t get UDOT drive times. Tap Refresh to try again.':tAge>40?`<span class="warn">Old drive times: ${ago(tAge)}</span>`:'Fastest way up right now');
+ const R0=approaches(k=>D.tt[label(k,c.main)]),up=Object.entries(c.end).find(([r,d])=>r!==c.main&&approaches(k=>D.tt[label(k,d)]).some(x=>x.now>=0));
+ // Shut to the top resort but open to the lower one: route to that one instead.
+ const part=R0.length===2&&R0.every(x=>x.now<0)&&up,to=part?up[0]:c.main,R=part?approaches(k=>D.tt[label(k,up[1])]):R0;
+ const tAge=R.length?Math.round((Date.now()-Math.min(...R.map(r=>r.ms||0)))/6e4):0;
+ h+=routeCard(R,!R.length?'Couldn’t get UDOT drive times. Tap Refresh to try again.':tAge>40?`<span class="warn">Old drive times: ${ago(tAge)}</span>`:part?`<span class="warn">Road closed to ${c.main}, open to ${to}</span>`:'Fastest way up right now',to);
  h+='<h2>Lots</h2><div class="card">';
  if(!L.length)h+='<p class="warn">Couldn’t get UDOT car counts. Tap Refresh to try again.</p>';
  else{const cur=L[0],age=(Date.now()-cur.ms)/6e4,rt=age<=40&&cur.min<780?Math.max(0,rate(L)):0;
   if(age>120)h+=`<p class="warn">UDOT’s counts stopped at ${clock(cur.min)}${cur.day===today.day?'':' on '+cur.day}, so there’s no current estimate.</p>`;
   h+=Object.entries(c.end).map(([r,dest])=>{const m=mark(r),full=(D.fulls||[]).find(f=>f.day===today.day&&f.resort===r);
-   // Alta's own word, if checked in the last 2 hours, beats the estimate.
-   const room=r==='Alta'&&!full&&D.alta&&Date.now()-Date.parse(D.alta.t)<72e5&&/^\W*(available|open)\b/i.test(D.alta.text);
-   const t=approaches(k=>D.tt[label(k,dest)]).filter(x=>x.now>=0&&x.total!=null).map(x=>x.total),drive=t.length?Math.min(...t):null;
-   const p=Math.max(0,Math.round(cur.v/m.cars*100)),pa=drive==null?p:Math.round((cur.v+rt*drive)/m.cars*100),say=x=>x>=100?'at or past its full mark':`about ${x}% full`,[w,col]=full?['Reported full at '+clock(full.min),'stop']:room?['Alta says: '+D.alta.text,'go']:age>120?['Unknown','mid']:tone(Math.max(p,pa));
-   return`<div class="lot"><div class="h"><span>${r}</span><span style="color:var(--${col})">${w}</span></div>${full||age>120?'':`<div class="bar"><i style="width:${Math.min(100,p)}%;background:var(--${col})"></i></div>
-   <p>At ${clock(cur.min)}, ${room?'our estimate was ':''}${say(p)}${drive!=null&&rt>1&&!room?`. By the time you get there, ${say(pa)}`:''}</p>`}
+   // Alta's own word beats the estimate if Alta set it today, after any full report, and we checked in the last 2 hours.
+   const al=r==='Alta'&&D.alta?.changed&&Date.now()-Date.parse(D.alta.t)<72e5?parts(Date.parse(D.alta.changed)):null,
+    says=al&&al.day===today.day&&(!full||al.min>full.min)&&!/reserv/i.test(D.alta.text)&&D.alta.text.match(/\b(available|open|almost|nearly|limited|full|closed)\b/i)?.[1].toLowerCase(),room=says==='available'||says==='open';
+   const A=approaches(k=>D.tt[label(k,dest)]),shut=A.length===2&&A.every(x=>x.now<0)&&tAge<=40,old=age>40;
+   const t=A.filter(x=>x.now>=0&&x.total!=null).map(x=>x.total),drive=t.length?Math.min(...t):null;
+   const p=Math.max(0,Math.round(cur.v/m.cars*100)),pa=drive==null?p:Math.round((cur.v+rt*(age+drive))/m.cars*100),say=x=>x>=100?'at or past its full mark':`about ${x}% full`,[w,col]=shut?['Road closed','stop']:says?['Alta says: '+esc(D.alta.text),room?'go':says==='full'||says==='closed'?'stop':'mid']:full?['Reported full at '+clock(full.min),'stop']:age>120?['Unknown','mid']:old?['Counts are old','mid']:tone(Math.max(p,pa));
+   return`<div class="lot"><div class="h"><span>${r}</span><span style="color:var(--${col})">${w}</span></div>${shut||full&&!says||age>120?'':`<div class="bar"><i style="width:${Math.min(100,p)}%;background:var(--${col})"></i></div>
+   <p>At ${clock(cur.min)}, ${says?'our estimate was ':''}${say(p)}${old?'. That has probably changed since':''}${drive!=null&&rt>1&&!says?`. By the time you get there, ${say(pa)}`:''}</p>`}
    <p class="dim">${m.n?`Based on ${m.n} day${m.n>1?'s':''} this lot was reported full`:'Starter guess, until a full-lot report calibrates it'}. ${resText(r,today.day)}. <a href="${SITES[r]}" target="_blank" rel="noopener">Check resort</a></p>${r==='Alta'&&D.alta&&D.alta.t.slice(0,10)===today.day?`<p class="dim">Alta’s own status at ${D.alta.t.slice(11,16).replace(/(\d+):(\d+)/,(_,a,b)=>clock(+a*60+ +b))}: ${esc(D.alta.text)}${D.alta.more?`. ${esc(D.alta.more)}`:''}</p>`:''}${lotCam(r)}${lotMap(r)}</div>`}).join('');
   const pts=L.filter(x=>x.day===cur.day).map(x=>[x.min,x.v]).reverse();
-  h+=`<div class="lot"><p>${Math.max(0,Math.round(cur.v)).toLocaleString()} cars in ${c.name} at ${clock(cur.min)}${rt>1?`, adding about ${Math.round(rt*60/10)*10} an hour`:''}</p>${chart(pts,c.top,cur.min)}</div>`}
+  h+=`<div class="lot"><p>${Math.max(0,Math.round(cur.v)).toLocaleString()} cars in ${c.name} at ${clock(cur.min)}${rt>1?`, adding about ${Math.round(rt*60/10)*10} an hour`:''}</p>${chart(pts,Math.min(...Object.keys(c.end).map(r=>mark(r).cars)),cur.min)}</div>`}
  h+='</div><h2>Road cameras</h2><div class="cams">'+c.cams.map(([k,n,u])=>{const src=(typeof u==='number'?'https://www.udottraffic.utah.gov/map/Cctv/'+u:u)+'?t='+Math.floor(Date.now()/6e4);return`<figure><a href="${src}" target="_blank" rel="noopener"><img loading="lazy" src="${src}" alt="Live camera: ${n}"></a><figcaption>${n}</figcaption></figure>`}).join('')+'</div>';
  return h+posts()}
 function savedNote(k){const t=D.ok?.[k];if(!t)return'<p class="warn">No saved history has loaded.</p>';const m=Math.round((Date.now()-Date.parse(t))/6e4);return m>360?`<p class="warn">Saved history is ${ago(m)}.</p>`:''}
 function posts(){const sr='SR-'+canyon,P=(D.posts||[]).filter(p=>{const t=p.text.join(' ');return t.includes(sr)||!/SR-(190|210)/.test(t)}).slice(0,5);
  return'<h2>UDOT posts</h2><div class="card">'+savedNote('posts')+(P.length?P.map(p=>{const[d,t]=p.t.split('T'),[y,m,dd]=d.split('-'),[hh,mm]=t.slice(0,5).split(':');return`<div class="post"><p class="dim">${+m}/${+dd} ${clock(+hh*60+ +mm)}</p>${p.text.map(x=>`<p>${esc(x)}</p>`).join('')}</div>`}).join(''):D.ok?.posts?'<p class="dim">No recent posts for this canyon.</p>':'<p class="dim">Saved posts show up here once the collector has run.</p>')+'<p style="margin-top:10px"><a href="https://cottonwoodcanyons.udot.utah.gov/road-information/" target="_blank" rel="noopener">Open UDOT’s road page</a></p></div>'}
+const inches=x=>x<.1?'no snow':x<1?'under 1 inch':`about ${Math.round(x)} inch${Math.round(x)===1?'':'es'}`;
+// Forecast snow is shown, not used in the time: nobody knows yet how much earlier snow fills these lots.
+function snowText(s,timed){if(!s)return'<p class="warn">No snow forecast saved for this day.</p>';
+ const at=parts(Date.parse(s.at)),age=Math.round((Date.now()-Date.parse(s.at))/6e4),a=clock(s.split).replace(':00',''),b=clock(s.split+720).replace(':00',''),big=s.night>=3||s.night+s.day>=6;
+ return`<p class="${big?'warn':''}">Snow forecast: ${s.night<.1&&s.day<.1?'none':`${inches(s.night)} overnight (${b} to ${a}), ${inches(s.day)} from ${a} to ${b}`}.${big?timed?' Snow days can fill earlier, so go earlier than this.':' Snow days can fill earlier, so go early.':''}</p><p class="dim">National Weather Service, ${age>720?`<span class="warn">${ago(age)}</span>`:`checked ${clock(at.min)}`}</p>`}
+function accText(a){if(!a||a.days<5)return'';const said=[];
+ if(a.timed)said.push(`on the ${a.timed===1?'1 day':a.timed+' days'} lots passed half full as predicted, the time was typically off by ${Math.round(a.typical)} min, ${a.worst} at worst`);
+ if(a.wrong)said.push(`${a.wrong===1?'1 day':a.wrong+' days'} got it wrong on whether lots would pass half full`);
+ return`<p class="dim">Last ${a.days} days checked: ${said.join('; ')||'right every time that lots would stay under half full'}.</p>`}
 function drawNext(){const c=C[canyon],today=parts(Date.now()).day,day=addDay(today),busy=busyDay(day);
- const whole=Object.keys(D.days).filter(d=>{const k=Object.keys(D.days[d][canyon]||{}).map(Number);return k.length&&Math.min(...k)<=360&&Math.max(...k)>=840});
- let use=whole.filter(d=>busyDay(d)===busy);const same=use.length>0;if(!same)use=whole;
+ const P=D.log?.[day]?.[canyon],snow=D.snow?.[day]?.[canyon];
  const dn=new Date(day+'T12:00Z').toLocaleDateString('en-US',{weekday:'long',month:'short',day:'numeric',timeZone:'UTC'});
- const avg=(sel,lo,hi)=>{const v=[];for(const d of Object.keys(D.times||{}).filter(x=>busyDay(x)===busy))for(const[m,t]of Object.entries(D.times[d][sel]||{}))if(+m>=lo&&+m<hi&&t>=0)v.push(t);return v.length>=4?v.reduce((a,b)=>a+b)/v.length:null};
- const R=approaches(k=>{const t=avg(label(k,c.main),420,600);return t==null?null:{now:t}});let h='';
+ // Usual morning times: only readings when both approaches were open, from at least 3 mornings.
+ const U={W:[],S:[],shutW:0,shutS:0,all:0,n:0};
+ for(const d of Object.keys(D.times||{}).filter(x=>busyDay(x)===busy)){const[w,s]=['W','S'].map(k=>D.times[d][label(k,c.main)]||{}),ms=Object.keys(w).filter(m=>+m>=420&&+m<600&&s[m]!=null);if(!ms.length)continue;
+  U.all++;const ok=ms.filter(m=>w[m]>=0&&s[m]>=0);if(ok.length)U.n++;for(const m of ok){U.W.push(w[m]);U.S.push(s[m])}
+  if(ms.some(m=>w[m]<0))U.shutW++;if(ms.some(m=>s[m]<0))U.shutS++}
+ const R=U.n<3?[]:approaches(k=>({now:U[k].reduce((a,b)=>a+b)/U[k].length,note:U['shut'+k]?`closed for part of ${U['shut'+k]} of ${U.all} mornings`:'usual morning'}));let h='';
  h+=`<div class="card"><p class="dim">${dn}</p>${savedNote('counts')}`;
- if(use.length){const pts=[];for(let m=300;m<=1080;m+=15){const v=use.map(d=>D.days[d][canyon][m]).filter(x=>x!=null);if(v.length)pts.push([m,v.reduce((a,b)=>a+b)/v.length])}
-  const pk=pts.reduce((a,b)=>b[1]>a[1]?b:a),cap=Math.min(...Object.keys(c.end).map(r=>mark(r).cars)),half=pts.find(p=>p[1]>=cap*.5),pct=Math.round(pk[1]/cap*100);
-  h+=half?`<p class="big">Be up there by ${clock(half[0])}</p><p>That’s when lots usually pass half full. ${pct>=90?'Expect them to fill':'The peak is about '+pct+'% full'}, around ${clock(pk[0])}.</p>`:`<p class="big">Should be an easy day</p><p>The peak is usually about ${pct}% full, around ${clock(pk[0])}.</p>`;
-  h+=chart(pts,c.top)+`<p class="dim">${same?`From ${use.length} ${busy?'weekend or holiday':'weekday'}${use.length>1?'s':''} so far`:`No ${busy?'weekend or holiday':'weekday'} saved yet, so this uses ${use.length} other day${use.length>1?'s':''}`}. ${Object.keys(c.end).some(r=>mark(r).n)?'':'The full mark is still a starter guess. '}Snow isn’t factored in: go earlier on a powder day.</p>`}
- else h+='<p class="warn">There isn’t a full day of counts to go on yet.</p>';
- h+='</div>'+(R.length===2?routeCard(R,'Usually faster, 7 to 10am'):'<div class="card"><p class="dim">Best approach for tomorrow shows up after a few mornings of saved drive times.</p></div>');
+ if(P){const pct=Math.round(P.peak/P.mark*100);
+  h+=P.half!=null?`<p class="big">Be up there by ${clock(P.half)}</p><p>That’s when lots usually pass half full. ${P.fills!=null?`Expect them to fill around ${clock(P.fills)}`:`${pct>=90?'They could get close to full':`The peak is about ${pct}% full`}, around ${clock(P.peakAt)}`}.</p>`:`<p class="big">Should be an easy day</p><p>The peak is usually about ${pct}% full, around ${clock(P.peakAt)}.</p>`;
+  h+=snowText(snow,P.half!=null)+chart(P.curve||[],P.mark)+`<p class="dim">${P.alike?`From ${P.n} ${busy?'weekend or holiday day':'weekday'}${P.n>1?'s':''} so far`:`No ${busy?'weekend or holiday':'weekday'} saved yet, so this uses ${P.n} other day${P.n>1?'s':''}`}. ${P.learned?'':'The full mark is still a starter guess. '}The time above doesn’t allow for snow.</p>${accText(D.accuracy?.[canyon])}`}
+ else h+='<p class="warn">No prediction has been saved for this day yet.</p>'+snowText(snow,false);
+ h+='</div>'+(R.length===2?routeCard(R,`Usually faster, 7 to 10am (${U.n} mornings)`):'<div class="card"><p class="dim">Best approach for tomorrow shows up after a few mornings of saved drive times.</p></div>');
  h+='<h2>Parking rules</h2><div class="card">'+Object.keys(c.end).map(r=>`<div class="row"><span>${r}<br><span class="dim">${resText(r,day)}</span></span><a href="${SITES[r]}" target="_blank" rel="noopener">Check</a></div>`).join('')+'</div>';
  return h+posts()}
 function draw(){const ps=parts(Date.now());const m=mode||(ps.min>=960?'next':'now');

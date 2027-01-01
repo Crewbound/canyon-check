@@ -4,8 +4,8 @@
 Standard library only. UDOT keeps about 48 hours of counts, so each run
 backfills anything missed since the last one.
 """
-import json, re, statistics, sys, urllib.parse, urllib.request
-from datetime import datetime, timedelta
+import json, re, statistics, sys, time, urllib.parse, urllib.request
+from datetime import date, datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -21,7 +21,15 @@ ALTA = "https://www.alta.com/weather"
 CAMS = {"Solitude": ("@SolitudeMountain", "Moonbeam Parking Lot"),
         "Brighton": ("@brightonresort9647", "Molly Greens View"),
         "Brighton lot": ("@brightonresort9647", "Parking Lot - Brighton")}
+# National Weather Service forecast spots, one near the top of each canyon.
+SNOW = {"210": "40.5884,-111.6386", "190": "40.5980,-111.5832"}
 KEEP_DAYS = 150
+# Busy days besides weekends. index.html has the same list (HOL); a test checks that they match.
+HOLIDAYS = {"2027-01-18", "2027-02-15", *(f"2026-12-{d}" for d in range(18, 32)), *(f"2027-01-0{d}" for d in range(1, 4))}
+# Top of UDOT's own gauge for each canyon: the full mark until a lot is reported full.
+GAUGE = {"210": 3700, "190": 3000}
+# The resort at the top of each canyon, whose drive times show whether the road is open.
+TOP = {"210": "Alta", "190": "Brighton"}
 RESORTS = {"Alta": "210", "Snowbird": "210", "Brighton": "190", "Solitude": "190"}
 
 
@@ -131,11 +139,18 @@ def parse_posts(html, now):
     return out
 
 
-# Words that, coming before "full", mean it isn't full right now ("could be full", "if lots are full").
-NOT_YET = re.compile(r"(\b(not|no longer|if|when|once|before|until|could|may|might|expect(ed)?|likely|will|almost|nearly|near|close to)\b"
-                     r"|n['’]t\b).*\bfull\b", re.I)
-NOT_NOW = re.compile(r"\b(reservations?|yesterday|full (details|info|information|list|map|requirements|schedule|traction))\b", re.I)
-HAS_ROOM = re.compile(r"\b(open|available|space|spaces|room)\b", re.I)
+# Words that, coming before "full", mean it isn't full right now ("could be full", "80% full", "usually full").
+NOT_YET = re.compile(r"(\b(not|no longer|if|when|once|before|until|could|may|might|expect(ed)?|likely|will|almost|nearly|near"
+                     r"|close to|half|quarter|usually|typically|often|was|were|after being|anticipate|plan for)\b"
+                     r"|n['’]t\b|%|\d/\d).*\bfull\b", re.I)
+# Full something else: reservations, buses, park-and-rides, a "full closure", "full details".
+NOT_NOW = re.compile(r"\b(reservations?|yesterday|(park[ -](and|&|n)[ -]ride|bus(es)?)\b[^,;]*\bfull|full\b[^,;]*\bpark[ -](and|&|n)[ -]ride"
+                     r"|full (closure|details|info|information|list|map|requirements|schedule|traction))\b", re.I)
+HAS_ROOM = re.compile(r"(?<!\bno )\b(open|spaces?|room)\b"
+                      r"|(?<!\bno )(?<!\bno space )(?<!\bno spaces )(?<!\bno room )(?<!\bno parking )(?<!\bno parking is )\bavailable\b", re.I)
+
+
+JUST_A_RESORT = re.compile(rf"\W*(and\s+)?({'|'.join(RESORTS)})(\s+(ski area|resort|parking|lots?))*\W*", re.I)
 
 
 def full_resorts(post):
@@ -144,16 +159,27 @@ def full_resorts(post):
     for s in re.split(r"(?<=[.!?])\s+|\n", "\n".join(post["text"])):
         # "Alta lots are full, but Snowbird is open": judge each part on its own.
         parts = re.split(r"[,;]|\bbut\b|\bwhile\b", s, flags=re.I) if HAS_ROOM.search(s) else [s]
-        if not re.search(r"parking|\blots?\b|\bfull:", s, re.I) or NOT_NOW.search(s):
+        if not re.search(r"parking|\blots?\b|\bfull:|:\s*full\b", s, re.I) or NOT_NOW.search(s):
             continue
         for part in parts:
             if re.search(r"\bfull\b", part, re.I) and not NOT_YET.search(part) and not HAS_ROOM.search(part):
-                found |= {r for r in RESORTS if re.search(rf"\b{r}\b", part, re.I)}
+                # "Brighton is FULL, head to Solitude": look before "full", or right after "full:" or "full for",
+                # and no further than a comma unless the next bit is only a resort's name ("Alta, Snowbird lots").
+                before, after = re.split(r"\bfull\b", part, maxsplit=1, flags=re.I)
+                *more, before = re.split(r"[,;]", before)
+                after, *rest = re.split(r"[,;]", after if re.match(r":|\s+(for|at|in)\b", after, re.I) else "")
+                more = [x for x in more + rest if JUST_A_RESORT.fullmatch(x)]
+                names = " ".join([before, after, *more])
+                found |= {r for r in RESORTS if re.search(rf"\b{r}\b", names, re.I)}
     return found
 
 
 def add_posts(data, now):
-    posts = parse_posts(get(POSTS), now)
+    page = get(POSTS)
+    posts = parse_posts(page, now)
+    # UDOT says an empty feed means no alerts, so only a missing feed is a failure.
+    if not posts and "Road and Parking Status Updates" not in page:
+        raise RuntimeError("no status feed found on UDOT's road page")
     data["posts"] = posts[:12]
     known = {(f["day"], f["resort"]): f for f in data["fulls"]}
     for p in posts:
@@ -168,9 +194,12 @@ def add_posts(data, now):
 
 
 def record_full(data, resort, at):
-    day = at.date().isoformat()
-    if not any(f["day"] == day and f["resort"] == resort for f in data["fulls"]):
-        data["fulls"].append({"day": day, "resort": resort, "min": at.hour * 60 + at.minute})
+    day, minute = at.date().isoformat(), at.hour * 60 + at.minute
+    old = next((f for f in data["fulls"] if f["day"] == day and f["resort"] == resort), None)
+    if old:
+        old["min"] = min(old["min"], minute)
+    else:
+        data["fulls"].append({"day": day, "resort": resort, "min": minute})
 
 
 def parse_alta(html, now):
@@ -198,13 +227,15 @@ def parse_alta(html, now):
 
 
 def add_alta(data, now):
-    data.pop("alta", None)
     a = parse_alta(get(ALTA), now)
+    data.pop("alta", None)
     if not a:
         return
-    data["alta"] = {"text": a["text"], "more": a["more"], "t": now.isoformat(timespec="minutes")}
+    data["alta"] = {"text": a["text"], "more": a["more"], "t": now.isoformat(timespec="minutes"),
+                    "changed": a["changed"] and a["changed"].isoformat(timespec="minutes")}
     # Only count it if Alta switched it to full today, and use that time rather than ours.
-    full = re.search(r"\bfull\b", a["text"], re.I) and not NOT_YET.search(a["text"])
+    full = re.search(r"\bfull\b", a["text"], re.I) and not NOT_YET.search(a["text"]) \
+        and not NOT_NOW.search(a["text"])
     if full and a["changed"] and a["changed"].date() == now.date():
         record_full(data, "Alta", a["changed"])
 
@@ -213,14 +244,22 @@ def add_cams(data, now):
     """Once a day, look up the current video ID for each lot camera by its title."""
     if data.get("camday") == now.date().isoformat():
         return
-    titles = {}
+    titles, failed, stop = {}, False, time.monotonic() + 60  # a slow YouTube mustn't use up the whole run
     for channel in {c for c, _ in CAMS.values()}:
-        page = get(f"https://www.youtube.com/{channel}/streams")
+        try:
+            page = get(f"https://www.youtube.com/{channel}/streams")
+        except OSError:
+            failed = True
+            continue
         for vid in list(dict.fromkeys(re.findall(r'"videoId":"([\w-]{11})"', page)))[:20]:
+            if time.monotonic() > stop:
+                failed = True
+                break
             q = {"url": f"https://www.youtube.com/watch?v={vid}", "format": "json"}
             try:
                 titles.setdefault(channel, []).append((json.loads(get("https://www.youtube.com/oembed", q))["title"], vid))
             except (OSError, ValueError, KeyError):
+                failed = True
                 continue
     missing = []
     for name, (channel, title) in CAMS.items():
@@ -231,9 +270,150 @@ def add_cams(data, now):
             missing.append(name)
     if not titles:
         raise RuntimeError("no live streams found")
-    data["camday"] = now.date().isoformat()
+    if not (missing and failed):  # a camera missing because YouTube failed is worth another try today
+        data["camday"] = now.date().isoformat()
     if missing:
         raise RuntimeError("no stream titled as expected for " + ", ".join(missing))
+
+
+def hours(text):
+    """Length of an ISO duration such as PT6H or P1DT12H."""
+    m = re.fullmatch(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?)?", text)
+    if not m or not any(m.groups()):
+        raise RuntimeError(f"unexpected forecast period {text}")
+    return int(m[1] or 0) * 24 + int(m[2] or 0)
+
+
+def snow_between(layer, start, end):
+    """Inches forecast between two times, or None if the forecast doesn't cover all of it."""
+    if layer["uom"] != "wmoUnit:mm":
+        raise RuntimeError(f"unexpected snowfall unit {layer['uom']}")
+    total = covered = 0
+    for v in layer["values"]:
+        when, length = v["validTime"].split("/")
+        a = datetime.fromisoformat(when)
+        b = a + timedelta(hours=hours(length))
+        part = (min(b, end) - max(a, start)).total_seconds()
+        if part > 0 and v["value"] is not None:
+            total += v["value"] * part / (b - a).total_seconds()
+            covered += part
+    return round(total / 25.4, 1) if covered >= (end - start).total_seconds() else None
+
+
+def add_snow(data, now):
+    """Forecast snow for the next two days, in the forecast's own 12-hour halves.
+
+    They split at 5am and 5pm Utah time in winter. A day's forecast is left alone once that day starts,
+    so the log keeps what was forecast beforehand.
+    """
+    failed = []
+    for canyon, spot in SNOW.items():
+        try:
+            point = json.loads(get("https://api.weather.gov/points/" + spot))
+            layer = json.loads(get(point["properties"]["forecastGridData"]))["properties"]["snowfallAmount"]
+            for ahead in (1, 2):
+                day = now.date() + timedelta(days=ahead)
+                start = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+                mid, end = start + timedelta(hours=12), start + timedelta(hours=24)
+                night, by_day = snow_between(layer, start, mid), snow_between(layer, mid, end)
+                if night is None or by_day is None:
+                    continue  # keep the last forecast that covered the whole day
+                data.setdefault("snow", {}).setdefault(day.isoformat(), {})[canyon] = {
+                    "night": night, "day": by_day, "split": mid.astimezone(TZ).hour * 60,
+                    "at": now.isoformat(timespec="minutes")}
+        except Exception as e:
+            failed.append(f"{canyon}: {e}")
+    if failed:
+        raise RuntimeError("; ".join(failed))
+
+
+def busy(day):
+    return date.fromisoformat(day).weekday() >= 5 or day in HOLIDAYS
+
+
+def day_shape(points, mark):
+    """When cars first pass half the full mark and the mark itself, and the peak."""
+    peak_at, peak = max(points, key=lambda p: p[1])
+    return {"half": next((m for m, v in points if v >= mark / 2), None),
+            "fills": next((m for m, v in points if v >= mark), None), "peak": round(peak), "peakAt": peak_at}
+
+
+def whole_day(vols):
+    """A day's counts from 5am to 6pm as [minute, cars], or None if more than an hour is missing.
+
+    Shorter gaps are filled with a straight line, so one missing count can't bend an average of several days.
+    """
+    points = sorted([int(m), v] for m, v in vols.items() if 300 <= int(m) <= 1080)
+    minutes = [m for m, _ in points]
+    gaps = [b - a for a, b in zip([300] + minutes, minutes + [1080])]
+    if not points or max(gaps) > 60:
+        return None
+    filled = [[m, x + (y - x) * (m - a) / (b - a)] for (a, x), (b, y) in zip(points, points[1:]) for m in range(a, b, 15)]
+    return filled + [points[-1]]
+
+
+def closed_morning(data, day, canyon):
+    """True if UDOT showed both approaches to the top resort closed for half an hour or more, 7am to noon."""
+    times = [t for label, t in data["times"].get(day, {}).items() if label.endswith(" to " + TOP[canyon])]
+    shut = [m for m in set().union(*times) if 420 <= int(m) < 720 and all(t.get(m, 0) < 0 for t in times)]
+    return len(shut) >= 2
+
+
+def predict(data, day, canyon, now):
+    """A typical day: the average of saved days like this one (weekend or holiday, or weekday)."""
+    past = {d: whole_day(v.get(canyon, {})) for d, v in data["days"].items() if d < now.date().isoformat()}
+    today = data["days"].get(now.date().isoformat(), {}).get(canyon, {})
+    if whole_day(today):
+        past[now.date().isoformat()] = whole_day(today)
+    past = {d: p for d, p in past.items() if p and not closed_morning(data, d, canyon)}
+    alike = {d: p for d, p in past.items() if busy(d) == busy(day)}
+    use = alike or past
+    if not use:
+        return None
+    seen = {}
+    for points in use.values():
+        for m, v in points:
+            seen.setdefault(m, []).append(v)
+    curve = [[m, round(statistics.mean(v))] for m, v in sorted(seen.items())]
+    # The lot that fills first sets the mark. A learned one wins a tie.
+    mark, guess = min((data["marks"][r]["cars"], False) if r in data["marks"] else (GAUGE[canyon], True)
+                      for r in RESORTS if RESORTS[r] == canyon)
+    return {"made": now.isoformat(timespec="minutes"), "n": len(use), "alike": bool(alike), "mark": mark,
+            "learned": not guess, **day_shape(curve, mark), "curve": curve}
+
+
+def update_log(data, now):
+    """Save predictions for the next two days, and what really happened on past ones.
+
+    Each run replaces a day's prediction until that day starts, so the last one made beforehand is kept.
+    """
+    log, today = data.setdefault("log", {}), now.date().isoformat()
+    for ahead in (1, 2):
+        day = (now.date() + timedelta(days=ahead)).isoformat()
+        for canyon in GAUGE:
+            p = predict(data, day, canyon, now)
+            if p:
+                log.setdefault(day, {})[canyon] = p
+    for day, canyons in log.items():
+        for canyon, p in canyons.items():
+            if day <= today:
+                p.pop("curve", None)  # only needed for drawing upcoming days
+            points = whole_day(data["days"].get(day, {}).get(canyon, {}))
+            if day < today and points:
+                p["actual"] = {**day_shape(points, p["mark"]),
+                               "full": {f["resort"]: f["min"] for f in data["fulls"]
+                                        if f["day"] == day and RESORTS[f["resort"]] == canyon}}
+                p["closed"] = closed_morning(data, day, canyon)
+    data["accuracy"] = {c: a for c in GAUGE if (a := accuracy(log, c))}
+
+
+def accuracy(log, canyon):
+    """How far off the half-full time was over the last 10 scored days, leaving out road closures."""
+    done = [log[d][canyon] for d in sorted(log) if log[d].get(canyon, {}).get("actual") and not log[d][canyon]["closed"]][-10:]
+    off = [abs(p["half"] - p["actual"]["half"]) for p in done if None not in (p["half"], p["actual"]["half"])]
+    wrong = sum((p["half"] is None) != (p["actual"]["half"] is None) for p in done)
+    return {"days": len(done), "timed": len(off), "typical": round(statistics.median(off)) if off else None,
+            "worst": max(off, default=None), "wrong": wrong} if done else None
 
 
 def learn(data):
@@ -258,16 +438,16 @@ def main():
     errors = []
     for name, step in (("counts", lambda: add_counts(data)), ("times", lambda: add_times(data)),
                        ("posts", lambda: add_posts(data, now)), ("alta", lambda: add_alta(data, now)),
-                       ("cams", lambda: add_cams(data, now))):
+                       ("cams", lambda: add_cams(data, now)), ("snow", lambda: add_snow(data, now)),
+                       ("learn", lambda: learn(data)), ("log", lambda: update_log(data, now))):
         try:
             step()
             data["ok"][name] = now.isoformat(timespec="minutes")
         except Exception as e:
             errors.append(f"{name}: {e}")
-    learn(data)
     oldest = (now.date() - timedelta(days=KEEP_DAYS)).isoformat()
-    for k in ("days", "times"):
-        data[k] = {d: v for d, v in data[k].items() if d >= oldest}
+    for k in ("days", "times", "log", "snow"):
+        data[k] = {d: v for d, v in data.get(k, {}).items() if d >= oldest}
     OUT.parent.mkdir(exist_ok=True)
     # Write beside it, then swap, so a crash can't leave data.json empty.
     tmp = OUT.with_suffix(".tmp")
