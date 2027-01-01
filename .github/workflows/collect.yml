@@ -18,8 +18,8 @@ jobs:
       - run: python3 collect.py
       - if: ${{ !cancelled() }} # if only the counts failed, still save the rest
         run: |
-          git config user.name "canyon-bot"
-          git config user.email "canyon-bot@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data/data.json
           git diff --cached --quiet && exit 0
           git commit -m "Update canyon data"
